@@ -32,4 +32,8 @@ retries=3
 retry_delay=300
 retry_backoff=yes
 job_timeout=14400
+# espace libre minimal exigé sur la destination (Mo, 0 = pas de contrôle)
+min_free_mb=100
+# hooks : reçoivent VAULTSYNC_JOB, VAULTSYNC_STATUS, VAULTSYNC_EXIT_CODE,
+# VAULTSYNC_LOG, VAULTSYNC_DURATION, VAULTSYNC_ATTEMPTS, VAULTSYNC_TEST
 on_failure=/usr/local/bin/alerte.sh

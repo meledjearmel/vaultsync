@@ -28,7 +28,7 @@ E_NOTIMPL=20     # fonctionnalité pas encore disponible
 
 JOB_KEYS='enabled protocol host user port source destination mode schedule
 retention_days delete exclude gpg gpg_recipient ssh_key secrets_file
-on_success on_failure retries retry_delay retry_backoff job_timeout'
+on_success on_failure retries retry_delay retry_backoff job_timeout min_free_mb'
 GLOBAL_KEYS='max_parallel queue_timeout log_max_kb log_keep log_retention_days
 web_bind web_port'
 
@@ -242,7 +242,7 @@ job_load() {
 	J_source=''; J_destination=''; J_mode=incremental; J_schedule=''
 	J_retention_days=0; J_delete=no; J_exclude=''; J_gpg=no; J_gpg_recipient=''
 	J_ssh_key=''; J_secrets_file=''; J_on_success=''; J_on_failure=''
-	J_retries=3; J_retry_delay=300; J_retry_backoff=no; J_job_timeout=0
+	J_retries=3; J_retry_delay=300; J_retry_backoff=no; J_job_timeout=0; J_min_free_mb=100
 	config_jobs | grep -qx -- "$1" || return 1
 	while IFS= read -r _l; do
 		[ -n "$_l" ] || continue
@@ -270,12 +270,11 @@ job_load() {
 		retry_delay) J_retry_delay=$_v ;;
 		retry_backoff) J_retry_backoff=$_v ;;
 		job_timeout) J_job_timeout=$_v ;;
+		min_free_mb) J_min_free_mb=$_v ;;
 		esac
 	done <<EOF
 $(config_dump "$1")
 EOF
-	# utilisées à l'étape 4
-	: "$J_on_success" "$J_on_failure"
 	return 0
 }
 
@@ -440,6 +439,7 @@ job_validate() { # suppose job_load déjà fait
 	is_uint "$J_retry_delay" || verr "retry_delay doit être un entier (secondes)"
 	is_bool "$J_retry_backoff" || verr "retry_backoff doit valoir yes ou no"
 	is_uint "$J_job_timeout" || verr "job_timeout doit être un entier (secondes, 0 = illimité)"
+	is_uint "$J_min_free_mb" || verr "min_free_mb doit être un entier (Mo, 0 = pas de contrôle)"
 	CUR_JOB=''
 	[ "$VALID_ERRS" -eq 0 ]
 }
@@ -684,7 +684,7 @@ cmd_install() {
 	[ -n "$_retained" ] || exit "$E_PRECHECK"
 
 	_cur=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
-	_new=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
+	_new=$(mktemp) || { rm -f "$_cur"; die "$E_GENERIC" "mktemp impossible"; }
 	crontab_read >"$_cur"
 	cp "$_cur" "$_new"
 	_changes=0
@@ -987,8 +987,114 @@ exit 0") || { remote_fail $? "rétention : lecture de la destination impossible"
 	remote_sh "cd -- $QD && rm -rf --$_rmargs" || { remote_fail $? "rétention : suppression impossible"; return; }
 }
 
+# --- job_timeout (SPEC §19) ----------------------------------------------------
+# Un processus de surveillance attend job_timeout secondes, signale USR1 au
+# script (qui note le dépassement) puis termine tous ses descendants : la
+# commande en cours (rsync, ssh, tar...) s'arrête et l'échec remonte.
+TIMED_OUT=0
+WATCHDOG=''
+
+watchdog_start() { # secondes
+	trap 'TIMED_OUT=1' USR1
+	# shellcheck disable=SC2016 # script exécuté par le sh de surveillance
+	sh -c '
+		trap "kill \$sp 2>/dev/null; exit 0" TERM
+		sleep "$1" & sp=$!
+		wait "$sp" || exit 0
+		kill -s USR1 "$2" 2>/dev/null
+		ps -A -o pid= -o ppid= | awk -v root="$2" -v me="$$" "
+			{ p[\$1] = \$2 }
+			END {
+				d[root] = 1; c = 1
+				while (c) { c = 0; for (x in p) if (!(x in d) && (p[x] in d)) { d[x] = 1; c = 1 } }
+				for (x in d) if (x != root && x != me) print x
+			}" | xargs kill 2>/dev/null
+		exit 0' _ "$1" "$$" &
+	WATCHDOG=$!
+}
+
+watchdog_stop() {
+	[ -n "$WATCHDOG" ] || return 0
+	kill "$WATCHDOG" 2>/dev/null
+	wait "$WATCHDOG" 2>/dev/null
+	WATCHDOG=''
+}
+
+# --- Pré-contrôles (SPEC §17.2) -------------------------------------------------
+precheck_local() {
+	for _dep in "$RSYNC" "${VAULTSYNC_SSH:-ssh}" tar gzip awk; do
+		command -v "$_dep" >/dev/null 2>&1 || { log ERROR "dépendance manquante : $_dep (voir '$PROG deps')"; return "$E_DEPS"; }
+	done
+	if is_true "$J_gpg" && ! command -v gpg >/dev/null 2>&1; then
+		log ERROR "dépendance manquante : gpg"
+		return "$E_DEPS"
+	fi
+	if [ ! -e "$J_source" ] || [ ! -r "$J_source" ]; then
+		log ERROR "source absente ou illisible : $J_source"
+		return "$E_PRECHECK"
+	fi
+	if [ -n "$J_secrets_file" ]; then
+		[ -f "$J_secrets_file" ] || { log ERROR "fichier de secrets introuvable : $J_secrets_file"; return "$E_PRECHECK"; }
+		# shellcheck disable=SC2012
+		case $(ls -ld -- "$J_secrets_file" | cut -c1-10) in
+		????r????? | ?????w???? | ??????x??? | ???????r?? | ????????w? | ?????????x)
+			log ERROR "fichier de secrets accessible au groupe ou aux autres (chmod 600 exigé) : $J_secrets_file"
+			return "$E_PRECHECK"
+			;;
+		esac
+	fi
+	# archive : construite localement, il faut la place de la source dans TMPDIR
+	case " $_modes " in
+	*" archive "*)
+		[ "$DRY_RUN" -eq 1 ] && return 0
+		_need=$(du -sk -- "$J_source" 2>/dev/null | cut -f1)
+		_free=$(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }')
+		if is_uint "$_need" && is_uint "$_free" && [ "$_free" -lt "$_need" ]; then
+			log ERROR "espace local insuffisant pour l'archive : ${_free} Ko libres dans ${TMPDIR:-/tmp}, ${_need} Ko nécessaires"
+			return "$E_DISK"
+		fi
+		;;
+	esac
+	return 0
+}
+
+# Destination joignable et espace suffisant (dans la boucle de réessai)
+precheck_remote() {
+	remote_sh true || { remote_fail $? "destination injoignable ($REMOTE)"; return; }
+	[ "$DRY_RUN" -eq 1 ] && return 0
+	[ "$J_min_free_mb" -gt 0 ] || return 0
+	_rfree=$(remote_sh "d=$QD; while [ ! -e \"\$d\" ]; do d=\$(dirname -- \"\$d\"); done; df -Pk -- \"\$d\" | awk 'NR == 2 { print \$4 }'")
+	if ! is_uint "$_rfree"; then
+		log WARN "espace libre distant inconnu (df indisponible ?) : contrôle ignoré"
+		return 0
+	fi
+	if [ "$_rfree" -lt $((J_min_free_mb * 1024)) ]; then
+		log ERROR "espace distant insuffisant : $((_rfree / 1024)) Mo libres, min_free_mb=$J_min_free_mb"
+		TRANSIENT=0
+		return "$E_DISK"
+	fi
+}
+
 # --- Exécution d'un job (SPEC §17) ------------------------------------------
+job_attempt() {
+	TRANSIENT=0
+	precheck_remote || return
+	for _m in incremental full archive; do
+		case " $_modes " in *" $_m "*) ;; *) continue ;; esac
+		log INFO "mode $_m : début"
+		"mode_$_m"
+		_mrc=$?
+		if [ "$_mrc" -ne 0 ]; then
+			log ERROR "mode $_m : échec (code $_mrc)"
+			return "$_mrc"
+		fi
+		log INFO "mode $_m : terminé"
+	done
+	retention_apply
+}
+
 job_execute() {
+	ATTEMPTS=0
 	_dow=$(date '+%u')
 	_modes=$(modes_for_day "$J_mode" "$_dow" | tr '\n' ' ')
 	if [ -z "$_modes" ]; then
@@ -1005,35 +1111,89 @@ job_execute() {
 		;;
 	esac
 	ssh_setup
-	for _dep in "$RSYNC" "${VAULTSYNC_SSH:-ssh}" tar gzip; do
-		command -v "$_dep" >/dev/null 2>&1 || { log ERROR "dépendance manquante : $_dep (voir '$PROG deps')"; return "$E_DEPS"; }
-	done
-	if is_true "$J_gpg" && ! command -v gpg >/dev/null 2>&1; then
-		log ERROR "dépendance manquante : gpg"
-		return "$E_DEPS"
-	fi
-	if [ ! -e "$J_source" ] || [ ! -r "$J_source" ]; then
-		log ERROR "source absente ou illisible : $J_source"
-		return "$E_PRECHECK"
-	fi
+	precheck_local || return
 
 	WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync.XXXXXX") || { log ERROR "mktemp impossible"; return "$E_GENERIC"; }
 	printf '%s\n' "$J_exclude" | tr ',' '\n' | sed -e 's/^[ \t]*//' -e 's/[ \t]*$//' -e '/^$/d' >"$WORK_DIR/excludes"
 	RUN_STAMP=$(utc_stamp)
-	TRANSIENT=0
 
-	for _m in incremental full archive; do
-		case " $_modes " in *" $_m "*) ;; *) continue ;; esac
-		log INFO "mode $_m : début"
-		"mode_$_m"
-		_mrc=$?
-		if [ "$_mrc" -ne 0 ]; then
-			log ERROR "mode $_m : échec (code $_mrc)"
-			return "$_mrc"
+	# Réessais (SPEC §19) : uniquement les échecs transitoires
+	_max=$((J_retries + 1))
+	[ "$DRY_RUN" -eq 1 ] && _max=1
+	_delay=$J_retry_delay
+	_deadline=0
+	[ "$J_job_timeout" -gt 0 ] && _deadline=$(($(now_epoch) + J_job_timeout))
+	while :; do
+		ATTEMPTS=$((ATTEMPTS + 1))
+		log INFO "tentative $ATTEMPTS/$_max"
+		job_attempt
+		_arc=$?
+		[ "$_arc" -eq 0 ] && return 0
+		if [ "$TIMED_OUT" -eq 1 ]; then
+			log ERROR "job_timeout dépassé (${J_job_timeout}s) : transfert interrompu"
+			return "$E_TIMEOUT"
 		fi
-		log INFO "mode $_m : terminé"
+		if [ "$TRANSIENT" -ne 1 ]; then
+			log ERROR "échec non transitoire (code $_arc) : pas de réessai"
+			return "$_arc"
+		fi
+		if [ "$ATTEMPTS" -ge "$_max" ]; then
+			log ERROR "échec après $ATTEMPTS tentative(s) (code $_arc)"
+			return "$_arc"
+		fi
+		if [ "$_deadline" -gt 0 ] && [ $(($(now_epoch) + _delay)) -ge "$_deadline" ]; then
+			log ERROR "pas de réessai : le délai de ${_delay}s dépasserait job_timeout"
+			return "$E_TIMEOUT"
+		fi
+		log WARN "échec transitoire (code $_arc) : nouvel essai dans ${_delay}s"
+		sleep "$_delay"
+		if [ "$TIMED_OUT" -eq 1 ]; then
+			log ERROR "job_timeout dépassé (${J_job_timeout}s)"
+			return "$E_TIMEOUT"
+		fi
+		is_true "$J_retry_backoff" && _delay=$((_delay * 2))
 	done
-	retention_apply
+}
+
+# --- Hooks (SPEC §11) -------------------------------------------------------------
+# run_hook success|failure code durée [test] : la commande reçoit les variables
+# VAULTSYNC_JOB, _STATUS, _EXIT_CODE, _LOG, _DURATION, _ATTEMPTS, _TEST.
+run_hook() {
+	if [ "$1" = success ]; then _hk=$J_on_success; else _hk=$J_on_failure; fi
+	[ -n "$_hk" ] || return 0
+	log INFO "hook on_$1 : exécution"
+	VAULTSYNC_JOB=$J_name VAULTSYNC_STATUS=$1 VAULTSYNC_EXIT_CODE=$2 \
+		VAULTSYNC_LOG=$RUN_LOG VAULTSYNC_DURATION=$3 VAULTSYNC_ATTEMPTS=${ATTEMPTS:-0} \
+		VAULTSYNC_TEST=${4:-0} sh -c "$_hk" >>"$RUN_LOG" 2>&1 </dev/null
+	_hrc=$?
+	if [ "$_hrc" -eq 0 ]; then
+		log INFO "hook on_$1 : terminé"
+	else
+		log WARN "hook on_$1 : échec (code $_hrc)"
+	fi
+	return "$_hrc"
+}
+
+cmd_test_hook() { # job [success|failure]
+	[ $# -ge 1 ] && [ $# -le 2 ] || die "$E_USAGE" "usage : $PROG test-hook <job> [success|failure]"
+	_kind=${2:-failure}
+	case $_kind in success | failure) ;; *) die "$E_USAGE" "type de hook : success ou failure" ;; esac
+	config_require_valid
+	job_load "$1" || die "$E_NOJOB" "job inconnu : $1"
+	ensure_dirs
+	CUR_JOB=$1
+	if [ "$_kind" = success ]; then _hk=$J_on_success; else _hk=$J_on_failure; fi
+	[ -n "$_hk" ] || die "$E_CONFIG" "job $1 : aucun hook on_$_kind défini"
+	mkdir -p "$LOG_DIR/jobs/$1"
+	RUN_LOG=$LOG_DIR/jobs/$1/$(date '+%Y%m%d-%H%M%S')-$$.hook-test.log
+	ATTEMPTS=0
+	if [ "$_kind" = success ]; then _code=0; else _code=$E_TRANSFER; fi
+	if run_hook "$_kind" "$_code" 0 1; then
+		printf 'hook on_%s exécuté avec succès (log : %s)\n' "$_kind" "$RUN_LOG"
+	else
+		printf 'hook on_%s en échec (log : %s)\n' "$_kind" "$RUN_LOG"
+		exit "$E_GENERIC"
+	fi
 }
 
 # run_job JOB DRY(0|1)
@@ -1074,22 +1234,31 @@ run_job() {
 		fi
 	fi
 	if [ "$_rc" -eq "$E_OK" ]; then
+		if [ "$DRY_RUN" -eq 0 ] && [ "$J_job_timeout" -gt 0 ]; then
+			watchdog_start "$J_job_timeout"
+		fi
 		job_execute
 		_rc=$?
+		watchdog_stop
 	fi
 
 	_dur=$(($(now_epoch) - _start))
 	if [ "$_rc" -eq 0 ]; then _st=success; else _st=failure; fi
-	log INFO "fin : statut=$_st code=$_rc duree=${_dur}s"
+	log INFO "fin : statut=$_st code=$_rc duree=${_dur}s tentatives=${ATTEMPTS:-0}"
 
 	if [ "$DRY_RUN" -eq 0 ]; then
 		status_write "$1" "last_start=$_start_iso" "last_end=$(now_iso)" \
-			"last_status=$_st" "last_rc=$_rc" "last_duration=$_dur" "last_log=$RUN_LOG"
+			"last_status=$_st" "last_rc=$_rc" "last_duration=$_dur" "last_log=$RUN_LOG" \
+			"last_attempts=${ATTEMPTS:-0}"
 		find "$LOG_DIR/jobs/$1" -type f -name '*.log' -mtime +"$G_log_retention_days" -exec rm -f {} \; 2>/dev/null
 	else
 		status_write "$1" "last_dry_run=$(now_iso)" "last_dry_status=$_st" "last_dry_log=$RUN_LOG"
 	fi
+	# clôture : verrous libérés avant le hook (SPEC §17.8-9)
 	cleanup
+	if [ "$DRY_RUN" -eq 0 ]; then
+		run_hook "$_st" "$_rc" "$_dur"
+	fi
 	exit "$_rc"
 }
 
@@ -1151,6 +1320,8 @@ Commandes :
   dry-run <job>         simule un job sans rien copier ni supprimer
   list | status [job]   liste les jobs ou détaille un job
   check                 valide la configuration
+  test-hook <job> [success|failure]
+                        exécute le hook du job avec des variables de test
   deps                  vérifie et installe les dépendances
   web start|stop|status page web de consultation et de pilotage
 
@@ -1198,6 +1369,7 @@ main() {
 		cmd_status "$@"
 		;;
 	check) cmd_check ;;
+	test-hook) cmd_test_hook "$@" ;;
 	setup) not_yet setup 6 ;;
 	install) cmd_install "$@" ;;
 	uninstall) cmd_uninstall "$@" ;;
@@ -1208,8 +1380,6 @@ main() {
 	esac
 }
 
-# Variables utilisées par les étapes suivantes (retirer au fil de l'implémentation)
-: "$E_TIMEOUT" "${TRANSIENT:-}"
 
 # VAULTSYNC_LIB=1 : charge les fonctions sans exécuter (tests unitaires)
 [ "${VAULTSYNC_LIB:-0}" = 1 ] || main "$@"

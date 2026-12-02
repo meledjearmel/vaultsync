@@ -43,6 +43,7 @@ conf() { # mode [options supplémentaires...]
 	{
 		printf '[web]\nprotocol=ssh\nhost=backup.lan\nuser=bk\n'
 		printf 'source=%s\ndestination=%s\nmode=%s\n' "$SRC" "$DST" "$_m"
+		printf 'retries=0\n'
 		for _o in "$@"; do printf '%s\n' "$_o"; done
 	} >"$VAULTSYNC_CONFIG"
 	chmod 600 "$VAULTSYNC_CONFIG"

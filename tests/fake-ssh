@@ -1,6 +1,10 @@
 #!/bin/sh
 # Faux ssh pour les tests : ignore les options et l'hôte, exécute la commande
-# localement. FAKESSH_ERR=message simule un échec (code 255).
+# localement. Pannes simulées :
+#   FAKESSH_ERR=message       échec systématique (code 255) avec ce message
+#   FAKESSH_FAILS_FILE=f      f contient N : les N prochains appels échouent
+#                             (« Connection refused »), puis tout fonctionne
+#   FAKESSH_SLEEP=n           attend n secondes avant d'exécuter
 while [ $# -gt 0 ]; do
 	case $1 in
 	-o | -p | -i | -l) shift 2 ;;
@@ -13,4 +17,13 @@ if [ -n "${FAKESSH_ERR:-}" ]; then
 	printf '%s\n' "$FAKESSH_ERR" >&2
 	exit 255
 fi
+if [ -n "${FAKESSH_FAILS_FILE:-}" ] && [ -f "$FAKESSH_FAILS_FILE" ]; then
+	n=$(cat "$FAKESSH_FAILS_FILE")
+	if [ "$n" -gt 0 ]; then
+		echo $((n - 1)) >"$FAKESSH_FAILS_FILE"
+		echo 'ssh: connect to host backup.lan port 22: Connection refused' >&2
+		exit 255
+	fi
+fi
+[ -n "${FAKESSH_SLEEP:-}" ] && sleep "$FAKESSH_SLEEP"
 exec sh -c "$*"
