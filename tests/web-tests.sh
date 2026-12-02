@@ -96,6 +96,30 @@ ok 'scénario HTTP complet' test "$_wc" -eq 0
 ok 'actions journalisées par le serveur' grep -q 'action dry-run sur web par' "$TMP/log/web.log"
 ok 'aucun mot de passe dans le log web' sh -c '! grep -q correct-horse "$1"' _ "$TMP/log/web.log"
 
+# --- démarrage au boot (@reboot) ---
+crontab -r 2>/dev/null
+code 'web enable sans -y ni terminal -> refus' 1 vs web enable
+ok 'crontab inchangé après refus' sh -c '! crontab -l 2>/dev/null | grep -q vaultsync:web'
+code 'web enable' 0 vs -y web enable
+ok 'ligne @reboot marquée' sh -c 'crontab -l | grep -q "^@reboot .* web start --boot .*# vaultsync:web$"'
+code 'web enable idempotent' 0 vs -y web enable
+ok 'une seule ligne @reboot' test "$(crontab -l | grep -c 'vaultsync:web$')" -eq 1
+code 'web status signale le boot' 0 vs web status
+ok 'boot affiché' grep -q 'démarrage au boot : actif' "$TMP/out"
+code 'uninstall des jobs garde le boot web' 0 vs -y uninstall
+ok 'ligne @reboot conservée' sh -c 'crontab -l | grep -q "vaultsync:web$"'
+# redémarrage simulé : arrêt brutal (PID périmé), puis la commande @reboot
+kill -9 "$(cat "$TMP/state/web/server.pid")"
+sleep 1
+code 'serveur tué -> status 1' 1 vs web status
+crontab -l | grep 'vaultsync:web$' | sed 's/^@reboot //; s/ # vaultsync:web$//' >"$TMP/boot.sh"
+code 'commande @reboot' 0 sh "$TMP/boot.sh"
+code 'serveur relancé après reboot' 0 vs web status
+ok 'page servie après reboot' python3 -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:$PORT/login', timeout=5)"
+code 'web disable' 0 vs -y web disable
+ok 'ligne @reboot retirée' sh -c '! crontab -l 2>/dev/null | grep -q vaultsync:web'
+code 'web disable déjà inactif' 0 vs -y web disable
+
 code 'web stop' 0 vs web stop
 code 'web status arrêté -> 1' 1 vs web status
 ok 'port libéré' sh -c '! python3 -c "import socket; socket.create_connection((\"127.0.0.1\", $1), 1)" 2>/dev/null' _ "$PORT"

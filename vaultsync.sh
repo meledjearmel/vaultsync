@@ -2331,6 +2331,7 @@ web_start() {
 	fi
 	mkdir -p "$WEB_DIR"
 	web_server_code >"$WEB_PY"
+	_wl0=$(wc -l <"$LOG_DIR/web.log" 2>/dev/null || echo 0)
 	chmod 600 "$WEB_PY"
 	VS_SCRIPT=$(self_path) VS_CONFIG=$(abs_path "$CONFIG_FILE") VS_PASSWD=$WEB_PASSWD \
 		VS_LOG_DIR=$LOG_DIR VS_BIND=$G_web_bind VS_PORT=$G_web_port \
@@ -2340,7 +2341,7 @@ web_start() {
 	_i=0
 	while [ "$_i" -lt 20 ]; do
 		sleep 1
-		if grep -q "^vaultsync-web listening" "$LOG_DIR/web.log" 2>/dev/null && web_running >/dev/null; then
+		if tail -n +"$((_wl0 + 1))" "$LOG_DIR/web.log" 2>/dev/null | grep -q "^vaultsync-web listening" && web_running >/dev/null; then
 			log INFO "web : démarré sur $G_web_bind:$G_web_port"
 			printf 'page web : http://%s:%s/ (PID %s)\n' "$G_web_bind" "$G_web_port" "$(cat "$WEB_PID")"
 			return 0
@@ -2353,10 +2354,84 @@ web_start() {
 	die "$E_GENERIC" "le serveur web n'a pas démarré (voir $LOG_DIR/web.log)"
 }
 
+# Démarrage au boot : ligne « @reboot » marquée « # vaultsync:web ». Les
+# lignes des jobs (vaultsync:job=) n'y sont pas mêlées : uninstall l'ignore.
+WEB_MARKER='vaultsync:web'
+web_boot_line() {
+	_env=''
+	for _ev in VAULTSYNC_LOG_DIR VAULTSYNC_STATE_DIR VAULTSYNC_WEB_PASSWD; do
+		eval "_evv=\${$_ev:-}"
+		[ -n "$_evv" ] && _env="$_env$_ev=$(squote "$_evv") "
+	done
+	_cl="@reboot ${_env}/bin/sh $(squote "$(self_path)") -q -c $(squote "$(abs_path "$CONFIG_FILE")") web start --boot >/dev/null 2>&1 # $WEB_MARKER"
+	case $_cl in
+	*%*) warn "le caractère % est interdit dans les chemins (cron l'interprète)"; return 1 ;;
+	esac
+	printf '%s\n' "$_cl"
+}
+
+web_boot_marked() { awk -v m="$WEB_MARKER" '!/^[ \t]*#/ && $(NF - 1) == "#" && $NF == m'; }
+web_boot_unmarked() { awk -v m="$WEB_MARKER" '!(!/^[ \t]*#/ && $(NF - 1) == "#" && $NF == m)'; }
+
+web_boot() { # enable|disable
+	command -v crontab >/dev/null 2>&1 || die "$E_DEPS" "crontab introuvable (installez cron)"
+	_cur=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
+	crontab_read >"$_cur"
+	_old=$(web_boot_marked <"$_cur")
+	if [ "$1" = enable ]; then
+		config_require_valid
+		has_python || { rm -f "$_cur"; die "$E_DEPS" "python3 requis pour la page web"; }
+		[ -s "$WEB_PASSWD" ] || { rm -f "$_cur"; die "$E_CONFIG" "aucun compte : lancez d'abord '$PROG web passwd'"; }
+		_line=$(web_boot_line) || { rm -f "$_cur"; exit "$E_CONFIG"; }
+		if [ "$_old" = "$_line" ]; then
+			rm -f "$_cur"; printf 'démarrage au boot déjà actif\n'; return 0
+		fi
+		[ -n "$_old" ] && printf 'remplace : %s\n' "$_old"
+		printf 'ajoute   : %s\n' "$_line"
+	else
+		if [ -z "$_old" ]; then
+			rm -f "$_cur"; printf 'démarrage au boot non actif\n'; return 0
+		fi
+		printf 'retire : %s\n' "$_old"
+	fi
+	if ! confirm "Modifier le crontab de $(id -un) ?"; then
+		rm -f "$_cur"; printf 'crontab inchangé\n'; exit "$E_GENERIC"
+	fi
+	web_boot_unmarked <"$_cur" >"$_cur.new"
+	[ "$1" = enable ] && printf '%s\n' "$_line" >>"$_cur.new"
+	crontab_write "$_cur.new" || { rm -f "$_cur" "$_cur.new"; die "$E_GENERIC" "écriture du crontab impossible"; }
+	rm -f "$_cur" "$_cur.new"
+	log INFO "web : démarrage au boot ${1}d"
+	printf 'crontab mis à jour\n'
+}
+
+web_boot_active() {
+	command -v crontab >/dev/null 2>&1 || return 1
+	crontab_read | web_boot_marked | grep -q .
+}
+
+# Au boot, le réseau (adresse web_bind) peut ne pas être prêt : on réessaie
+# pendant VAULTSYNC_BOOT_WAIT secondes (180 par défaut).
+web_start_boot() {
+	_bw=${VAULTSYNC_BOOT_WAIT:-180}
+	_t=0
+	while :; do
+		(web_start) && return 0
+		_rc=$?
+		case $_rc in "$E_CONFIG" | "$E_DEPS") exit "$_rc" ;; esac
+		[ "$_t" -lt "$_bw" ] || exit "$_rc"
+		sleep 10
+		_t=$((_t + 10))
+	done
+}
+
 cmd_web() {
 	web_paths
 	case ${1:-} in
-	start) web_start ;;
+	start)
+		if [ "${2:-}" = --boot ]; then web_start_boot; else web_start; fi
+		;;
+	enable | disable) web_boot "$1" ;;
 	stop)
 		if _wp=$(web_running); then
 			kill "$_wp" && rm -f "$WEB_PID"
@@ -2371,8 +2446,10 @@ cmd_web() {
 		global_load
 		if _wp=$(web_running); then
 			printf 'démarré (PID %s) : http://%s:%s/\n' "$_wp" "$G_web_bind" "$G_web_port"
+			if web_boot_active; then printf 'démarrage au boot : actif\n'; fi
 		else
 			printf 'arrêté\n'
+			if web_boot_active; then printf 'démarrage au boot : actif\n'; fi
 			exit "$E_GENERIC"
 		fi
 		;;
@@ -2381,7 +2458,7 @@ cmd_web() {
 		config_require_valid
 		web_static
 		;;
-	*) die "$E_USAGE" "usage : $PROG web start|stop|status|passwd [user]|static" ;;
+	*) die "$E_USAGE" "usage : $PROG web start|stop|status|enable|disable|passwd [user]|static" ;;
 	esac
 }
 
@@ -2750,6 +2827,7 @@ Commandes :
                         exécute le hook du job avec des variables de test
   deps [--check]        vérifie (et installe après confirmation) les dépendances
   web start|stop|status page web de consultation et de pilotage (python3)
+  web enable|disable    démarre (ou non) la page web au démarrage du serveur
   web passwd [user]     crée ou change un compte de la page web
   web static            génère la page HTML statique (repli sans python3)
   enable|disable <job>  active ou désactive un job
