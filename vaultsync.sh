@@ -1626,14 +1626,21 @@ run_job() {
 	cleanup
 	if [ "$DRY_RUN" -eq 0 ]; then
 		run_hook "$_st" "$_rc" "$_dur"
+		# sans python3 : page statique régénérée après chaque job (SPEC §12)
+		has_python || web_static >/dev/null 2>&1
 	fi
 	exit "$_rc"
 }
 
 # --- Sous-commandes ---------------------------------------------------------
+# list [--porcelain] : --porcelain = une ligne par job, champs séparés par
+# des tabulations : nom actif protocole planification dernière_fin statut
+# code cron en_cours dernier_log mode
 cmd_list() {
+	_porc=0
+	case ${1:-} in --porcelain) _porc=1 ;; '') ;; *) die "$E_USAGE" "usage : $PROG list [--porcelain]" ;; esac
 	config_require_valid
-	printf '%-20s %-6s %-6s %-25s %-8s %-5s %s\n' JOB ACTIF PROTO 'DERNIERE EXECUTION' RESULTAT CRON 'EN COURS'
+	[ "$_porc" -eq 1 ] || printf '%-20s %-6s %-6s %-25s %-8s %-5s %s\n' JOB ACTIF PROTO 'DERNIERE EXECUTION' RESULTAT CRON 'EN COURS'
 	for _j in $(config_jobs); do
 		job_load "$_j"
 		_last=$(status_get "$_j" last_end) || _last='-'
@@ -1641,8 +1648,32 @@ cmd_list() {
 		if cron_active "$_j"; then _cr=oui; else _cr=non; fi
 		if lock_holder "$LOCK_DIR/job.$_j" >/dev/null 2>&1; then _run=oui; else _run=non; fi
 		if is_true "$J_enabled"; then _en=oui; else _en=non; fi
-		printf '%-20s %-6s %-6s %-25s %-8s %-5s %s\n' "$_j" "$_en" "$J_protocol" "${_last:--}" "${_res:--}" "$_cr" "$_run"
+		if [ "$_porc" -eq 1 ]; then
+			_lrc=$(status_get "$_j" last_rc) || _lrc=''
+			_llog=$(status_get "$_j" last_log) || _llog=''
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_j" "$_en" "$J_protocol" \
+				"${J_schedule:--}" "${_last:--}" "${_res:--}" "${_lrc:--}" "$_cr" "$_run" "${_llog:--}" "$J_mode"
+		else
+			printf '%-20s %-6s %-6s %-25s %-8s %-5s %s\n' "$_j" "$_en" "$J_protocol" "${_last:--}" "${_res:--}" "$_cr" "$_run"
+		fi
 	done
+}
+
+cmd_enable() { # job yes|no
+	config_require_valid
+	job_load "$1" || die "$E_NOJOB" "job inconnu : $1"
+	config_set_key "$1" enabled "$2" || die "$E_GENERIC" "écriture de la configuration impossible"
+	CUR_JOB=$1
+	log INFO "job $([ "$2" = yes ] && echo activé || echo désactivé)"
+	printf 'job %s : enabled=%s\n' "$1" "$2"
+}
+
+# show <job> : paramètres du job ; le contenu du fichier de secrets n'est
+# jamais lu ni affiché
+cmd_show() {
+	config_require_valid
+	job_load "$1" || die "$E_NOJOB" "job inconnu : $1"
+	config_dump "$1" | sed 's/^\(secrets_file=.*\)$/\1  (contenu masqué)/'
 }
 
 cmd_status() {
@@ -2203,6 +2234,501 @@ cmd_keygen() {
 	keygen_deploy || exit $?
 }
 
+# --- Page web (SPEC §12) ---------------------------------------------------------------
+# web start|stop|status : serveur python3 (http.server) authentifié, écoute
+#   sur web_bind:web_port (jamais toutes les interfaces).
+# web passwd [user]     : crée ou change un compte (PBKDF2-SHA256, fichier 600).
+# web static            : page HTML statique (repli sans python3), fichier 600,
+#   non servie sur le réseau (elle ne peut pas porter d'authentification).
+
+PYTHON=${VAULTSYNC_PYTHON:-python3}
+has_python() { command -v "$PYTHON" >/dev/null 2>&1; }
+
+web_paths() {
+	WEB_DIR=$STATE_DIR/web
+	WEB_PID=$WEB_DIR/server.pid
+	WEB_PY=$WEB_DIR/server.py
+	WEB_STATIC=$WEB_DIR/index.html
+	WEB_PASSWD=${VAULTSYNC_WEB_PASSWD:-$(dirname -- "$CONFIG_FILE")/web.passwd}
+}
+
+html_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+
+web_static() {
+	web_paths
+	mkdir -p "$WEB_DIR"
+	_tmp=$WEB_STATIC.tmp.$$
+	{
+		printf '<!DOCTYPE html>\n<html lang="fr"><head><meta charset="utf-8"><title>%s</title>\n' "$PROG"
+		printf '<style>body{font-family:sans-serif;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}.failure{color:#b00}.success{color:#070}pre{background:#f4f4f4;padding:8px;overflow:auto}</style>\n'
+		printf '</head><body><h1>%s : état des jobs</h1>\n<p>Page statique générée le %s (python3 absent : pas de pilotage).</p>\n' "$PROG" "$(now_iso)"
+		printf '<table><tr><th>Job</th><th>Actif</th><th>Protocole</th><th>Planification</th><th>Dernière exécution</th><th>Résultat</th><th>Code</th><th>Cron</th><th>En cours</th></tr>\n'
+		cmd_list --porcelain 2>/dev/null | html_escape | awk -F '\t' '{
+			printf "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=\"%s\">%s</td><td>%s</td><td>%s</td><td>%s</td></tr>\n",
+				$1, $2, $3, $4, $5, $6, $6, $7, $8, $9 }'
+		printf '</table>\n'
+		cmd_list --porcelain 2>/dev/null | while IFS='	' read -r _j _ _ _ _ _ _ _ _ _lg _; do
+			[ -f "$_lg" ] || continue
+			printf '<h2>%s : fin du dernier log</h2>\n<pre>' "$(printf '%s' "$_j" | html_escape)"
+			tail -n 30 "$_lg" | html_escape
+			printf '</pre>\n'
+		done
+		printf '</body></html>\n'
+	} >"$_tmp" && chmod 600 "$_tmp" && mv -f "$_tmp" "$WEB_STATIC"
+	printf '%s\n' "$WEB_STATIC"
+}
+
+web_running() { # affiche le PID du serveur s'il tourne
+	[ -f "$WEB_PID" ] || return 1
+	_wp=$(cat "$WEB_PID" 2>/dev/null)
+	[ -n "$_wp" ] && kill -0 "$_wp" 2>/dev/null || return 1
+	ps -o args= -p "$_wp" 2>/dev/null | grep -q 'server\.py' || return 1
+	printf '%s\n' "$_wp"
+}
+
+web_passwd() { # [utilisateur]
+	has_python || die "$E_DEPS" "python3 requis pour la page web (voir '$PROG deps')"
+	_wu=${1:-}
+	[ -n "$_wu" ] || ask _wu "Identifiant" admin v_name
+	_p1=""; _p2=""
+	v_name "$_wu" || exit "$E_USAGE"
+	while :; do
+		ask_secret _p1 "Mot de passe pour $_wu (12 caractères minimum)"
+		if [ "${#_p1}" -lt 12 ]; then printf '  trop court\n' >&2; continue; fi
+		ask_secret _p2 "Confirmation"
+		[ "$_p1" = "$_p2" ] && break
+		printf '  les mots de passe diffèrent\n' >&2
+	done
+	# le mot de passe passe par stdin (printf est interne : absent de ps)
+	_h=$(printf '%s' "$_p1" | "$PYTHON" -I -c '
+import hashlib, os, sys
+pw = sys.stdin.buffer.read(); salt = os.urandom(16); it = 600000
+print("pbkdf2_sha256$%d$%s$%s" % (it, salt.hex(), hashlib.pbkdf2_hmac("sha256", pw, salt, it).hex()))') ||
+		die "$E_GENERIC" "calcul du hachage impossible"
+	mkdir -p "$(dirname -- "$WEB_PASSWD")"
+	_tmp=$WEB_PASSWD.tmp.$$
+	{
+		[ -f "$WEB_PASSWD" ] && grep -v "^$_wu:" "$WEB_PASSWD"
+		printf '%s:%s\n' "$_wu" "$_h"
+	} >"$_tmp" || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
+	{ chmod 600 "$_tmp" && mv -f "$_tmp" "$WEB_PASSWD"; } || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
+	log INFO "web : compte $_wu enregistré"
+	printf 'compte %s enregistré dans %s\n' "$_wu" "$WEB_PASSWD"
+}
+
+web_start() {
+	config_require_valid
+	ensure_dirs
+	web_paths
+	if ! has_python; then
+		_st=$(web_static)
+		die "$E_DEPS" "python3 absent : page statique générée (consultation locale) : $_st"
+	fi
+	[ -s "$WEB_PASSWD" ] || die "$E_CONFIG" "aucun compte : lancez d'abord '$PROG web passwd'"
+	if _wp=$(web_running); then
+		printf 'déjà démarré (PID %s) : http://%s:%s/\n' "$_wp" "$G_web_bind" "$G_web_port"
+		return 0
+	fi
+	mkdir -p "$WEB_DIR"
+	web_server_code >"$WEB_PY"
+	chmod 600 "$WEB_PY"
+	VS_SCRIPT=$(self_path) VS_CONFIG=$(abs_path "$CONFIG_FILE") VS_PASSWD=$WEB_PASSWD \
+		VS_LOG_DIR=$LOG_DIR VS_BIND=$G_web_bind VS_PORT=$G_web_port \
+		VAULTSYNC_LOG_DIR=$LOG_DIR VAULTSYNC_STATE_DIR=$STATE_DIR \
+		nohup "$PYTHON" -I "$WEB_PY" >>"$LOG_DIR/web.log" 2>&1 </dev/null &
+	printf '%s\n' "$!" >"$WEB_PID"
+	_i=0
+	while [ "$_i" -lt 20 ]; do
+		sleep 1
+		if grep -q "^vaultsync-web listening" "$LOG_DIR/web.log" 2>/dev/null && web_running >/dev/null; then
+			log INFO "web : démarré sur $G_web_bind:$G_web_port"
+			printf 'page web : http://%s:%s/ (PID %s)\n' "$G_web_bind" "$G_web_port" "$(cat "$WEB_PID")"
+			return 0
+		fi
+		web_running >/dev/null || break
+		_i=$((_i + 1))
+	done
+	tail -n 5 "$LOG_DIR/web.log" >&2
+	rm -f "$WEB_PID"
+	die "$E_GENERIC" "le serveur web n'a pas démarré (voir $LOG_DIR/web.log)"
+}
+
+cmd_web() {
+	web_paths
+	case ${1:-} in
+	start) web_start ;;
+	stop)
+		if _wp=$(web_running); then
+			kill "$_wp" && rm -f "$WEB_PID"
+			log INFO "web : arrêté"
+			printf 'arrêté\n'
+		else
+			rm -f "$WEB_PID"
+			printf 'pas démarré\n'
+		fi
+		;;
+	status)
+		global_load
+		if _wp=$(web_running); then
+			printf 'démarré (PID %s) : http://%s:%s/\n' "$_wp" "$G_web_bind" "$G_web_port"
+		else
+			printf 'arrêté\n'
+			exit "$E_GENERIC"
+		fi
+		;;
+	passwd) web_passwd "${2:-}" ;;
+	static)
+		config_require_valid
+		web_static
+		;;
+	*) die "$E_USAGE" "usage : $PROG web start|stop|status|passwd [user]|static" ;;
+	esac
+}
+
+web_server_code() {
+	cat <<'PYEOF'
+# vaultsync-web : serveur de consultation et de pilotage (généré par vaultsync.sh)
+import hashlib, hmac, html, http.server, os, re, secrets, subprocess, threading, time, urllib.parse
+
+SCRIPT = os.environ["VS_SCRIPT"]
+CONFIG = os.environ["VS_CONFIG"]
+PASSWD = os.environ["VS_PASSWD"]
+LOG_DIR = os.environ["VS_LOG_DIR"]
+BIND = os.environ["VS_BIND"]
+PORT = int(os.environ["VS_PORT"])
+SESSION_IDLE, SESSION_MAX = 1800, 43200
+MAX_FAILS, FAIL_WINDOW, LOCKOUT = 5, 900, 900
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+LOGFILE_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9]+(\.[a-z-]+)?\.log$")
+LEVELS = ("", "INFO", "WARN", "ERROR")
+ACTIONS = {
+    # action -> (argv, libellé, synchrone)
+    "dry-run": (["dry-run"], "dry-run", True),
+    "run": (["run"], "exécution", False),
+    "test-success": (["test-hook", None, "success"], "test du hook on_success", True),
+    "test-failure": (["test-hook", None, "failure"], "test du hook on_failure", True),
+    "enable": (["enable"], "activation", True),
+    "disable": (["disable"], "désactivation", True),
+    "install-preview": (["install"], "aperçu de l'installation cron", True),
+    "install": (["-y", "install"], "installation cron", True),
+    "uninstall-preview": (["uninstall"], "aperçu du retrait cron", True),
+    "uninstall": (["-y", "uninstall"], "retrait cron", True),
+}
+SECRET_RE = re.compile(r"((?:pass(?:word)?|pwd|token|secret|api[_-]?key)\s*[=:]\s*)\S+", re.I)
+sessions, fails, lock = {}, {}, threading.Lock()
+CSS = """body{font-family:system-ui,sans-serif;margin:0;color:#222;background:#fafafa}
+header{background:#234;color:#fff;padding:.6em 1.5em;display:flex;justify-content:space-between;align-items:center}
+header a{color:#fff;margin-right:1em}main{padding:1em 1.5em}table{border-collapse:collapse;background:#fff}
+td,th{border:1px solid #ddd;padding:4px 8px;text-align:left}.failure{color:#b00;font-weight:bold}
+.success{color:#070}pre{background:#fff;border:1px solid #ddd;padding:8px;overflow:auto;max-height:40em}
+form.inline{display:inline}button{margin:2px}.err{color:#b00}.box{background:#fff;border:1px solid #ddd;padding:1em;max-width:22em}"""
+
+
+def vs(args, timeout=900):
+    try:
+        p = subprocess.run(["/bin/sh", SCRIPT, "-c", CONFIG] + args, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "délai dépassé"
+
+
+def jobs():
+    rc, out, _ = vs(["list", "--porcelain"], timeout=60)
+    keys = ("name", "enabled", "protocol", "schedule", "last_end", "last_status", "last_rc", "cron", "running", "last_log", "mode")
+    return [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 10] if rc == 0 else []
+
+
+def check_password(user, pw):
+    found = None
+    try:
+        with open(PASSWD, encoding="utf-8") as f:
+            for line in f:
+                u, _, h = line.rstrip("\n").partition(":")
+                if u == user:
+                    found = h
+    except OSError:
+        pass
+    algo, it, salt, digest = (found or "pbkdf2_sha256$600000$00$00").split("$")
+    calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(it)).hex()
+    return found is not None and hmac.compare_digest(calc, digest)
+
+
+def esc(s):
+    return html.escape(str(s), quote=True)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "vaultsync-web"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        print("%s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), self.client_address[0], fmt % args), flush=True)
+
+    # --- réponses ---
+    def send(self, code, body, ctype="text/html; charset=utf-8", headers=()):
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def redirect(self, to, headers=()):
+        self.send(303, "", headers=[("Location", to)] + list(headers))
+
+    def page(self, title, body, sess=None, code=200):
+        nav = ""
+        if sess:
+            nav = ('<nav><a href="/">Jobs</a><a href="/logs">Log global</a></nav>'
+                   '<form class="inline" method="post" action="/logout">%s<button>Déconnexion (%s)</button></form>'
+                   % (self.csrf_field(sess), esc(sess["user"])))
+        self.send(code, '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>vaultsync : %s</title>'
+                        '<link rel="stylesheet" href="/style.css"></head><body><header><strong>vaultsync</strong>%s</header>'
+                        '<main><h1>%s</h1>%s</main></body></html>' % (esc(title), nav, esc(title), body))
+
+    def csrf_field(self, sess):
+        return '<input type="hidden" name="csrf" value="%s">' % esc(sess["csrf"])
+
+    # --- session ---
+    def session(self):
+        cookie = self.headers.get("Cookie", "")
+        m = re.search(r"(?:^|;\s*)vs_session=([A-Za-z0-9_-]+)", cookie)
+        if not m:
+            return None
+        with lock:
+            s = sessions.get(m.group(1))
+            now = time.time()
+            if not s or now - s["last"] > SESSION_IDLE or now - s["created"] > SESSION_MAX:
+                sessions.pop(m.group(1), None)
+                return None
+            s["last"] = now
+            s["token"] = m.group(1)
+            return s
+
+    def form(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 16384:
+            return None
+        return {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+
+    def same_origin(self):
+        origin = self.headers.get("Origin")
+        return origin is None or origin == "http://%s" % self.headers.get("Host", "")
+
+    # --- GET ---
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if url.path == "/style.css":
+            return self.send(200, CSS, "text/css; charset=utf-8")
+        if url.path == "/login":
+            return self.login_page()
+        sess = self.session()
+        if not sess:
+            return self.redirect("/login")
+        if url.path == "/":
+            return self.dashboard(sess)
+        if url.path == "/job":
+            return self.job_page(sess, q.get("name", ""))
+        if url.path == "/log":
+            return self.log_page(sess, q)
+        if url.path == "/logs":
+            return self.global_log(sess, q)
+        self.page("Introuvable", "<p>Page inconnue.</p>", sess, 404)
+
+    def login_page(self, msg="", code=200):
+        self.page("Connexion", '%s<form class="box" method="post" action="/login">'
+                  '<p><label>Identifiant<br><input name="user" autocomplete="username" required></label></p>'
+                  '<p><label>Mot de passe<br><input name="password" type="password" autocomplete="current-password" required></label></p>'
+                  '<button>Se connecter</button></form>' % ('<p class="err">%s</p>' % esc(msg) if msg else ""), code=code)
+
+    def dashboard(self, sess):
+        rows = "".join(
+            '<tr><td><a href="/job?name={n}">{n}</a></td><td>{en}</td><td>{p}</td><td>{sc}</td><td>{le}</td>'
+            '<td class="{st}">{st}</td><td>{rc}</td><td>{cr}</td><td>{ru}</td></tr>'.format(
+                n=esc(j["name"]), en=esc(j["enabled"]), p=esc(j["protocol"]), sc=esc(j["schedule"]),
+                le=esc(j["last_end"]), st=esc(j["last_status"]), rc=esc(j["last_rc"]), cr=esc(j["cron"]), ru=esc(j["running"]))
+            for j in jobs())
+        self.page("Jobs", '<table><tr><th>Job</th><th>Actif</th><th>Protocole</th><th>Planification</th>'
+                  '<th>Dernière exécution</th><th>Résultat</th><th>Code</th><th>Cron</th><th>En cours</th></tr>%s</table>'
+                  % (rows or '<tr><td colspan="9">Aucun job</td></tr>'), sess)
+
+    def find_job(self, name):
+        if not NAME_RE.match(name or ""):
+            return None
+        return next((j for j in jobs() if j["name"] == name), None)
+
+    def action_button(self, sess, job, action, label):
+        return ('<form class="inline" method="post" action="/action">%s<input type="hidden" name="job" value="%s">'
+                '<input type="hidden" name="action" value="%s"><button>%s</button></form>'
+                % (self.csrf_field(sess), esc(job), esc(action), esc(label)))
+
+    def job_page(self, sess, name):
+        j = self.find_job(name)
+        if not j:
+            return self.page("Job inconnu", "<p>Ce job n'existe pas.</p>", sess, 404)
+        _, conf, err = vs(["show", name], timeout=30)
+        conf = SECRET_RE.sub(r"\1****", conf)
+        buttons = [("dry-run", "Dry-run"), ("run", "Lancer maintenant"), ("test-success", "Tester on_success"),
+                   ("test-failure", "Tester on_failure"),
+                   ("disable", "Désactiver") if j["enabled"] == "oui" else ("enable", "Activer"),
+                   ("uninstall-preview", "Retirer la tâche cron") if j["cron"] == "oui" else ("install-preview", "Installer la tâche cron")]
+        logs = self.job_logs(name)[:50]
+        loglist = "".join('<li><a href="/log?job=%s&amp;file=%s">%s</a></li>' % (esc(name), esc(f), esc(f)) for f in logs)
+        self.page("Job %s" % name,
+                  '<p>%s</p><h2>Paramètres</h2><pre>%s</pre><h2>Exécutions récentes</h2><ul>%s</ul>'
+                  % (" ".join(self.action_button(sess, name, a, l) for a, l in buttons), esc(conf or err),
+                     loglist or "<li>aucune</li>"), sess)
+
+    def job_logs(self, name):
+        d = os.path.join(LOG_DIR, "jobs", name)
+        try:
+            return sorted((f for f in os.listdir(d) if LOGFILE_RE.match(f)), reverse=True)
+        except OSError:
+            return []
+
+    def filtered(self, path, q, limit):
+        level, text = q.get("level", ""), q.get("q", "")
+        if level not in LEVELS:
+            level = ""
+        out = []
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if level and "[%s]" % level not in line:
+                        continue
+                    if text and text.lower() not in line.lower():
+                        continue
+                    out.append(line)
+        except OSError:
+            return None
+        return SECRET_RE.sub(r"\1****", "".join(out[-limit:]))
+
+    def filter_form(self, hidden, q):
+        opts = "".join('<option value="%s"%s>%s</option>' % (l, " selected" if q.get("level") == l else "", l or "tous niveaux") for l in LEVELS)
+        return ('<form method="get">%s<select name="level">%s</select> <input name="q" value="%s" placeholder="texte">'
+                ' <button>Filtrer</button></form>' % (hidden, opts, esc(q.get("q", ""))))
+
+    def log_page(self, sess, q):
+        name, f = q.get("job", ""), q.get("file", "")
+        if not NAME_RE.match(name) or not LOGFILE_RE.match(f) or f not in self.job_logs(name):
+            return self.page("Log introuvable", "<p>Log introuvable.</p>", sess, 404)
+        text = self.filtered(os.path.join(LOG_DIR, "jobs", name, f), q, 5000)
+        hidden = '<input type="hidden" name="job" value="%s"><input type="hidden" name="file" value="%s">' % (esc(name), esc(f))
+        self.page("Log %s" % f, '<p><a href="/job?name=%s">retour au job</a></p>%s<pre>%s</pre>'
+                  % (esc(name), self.filter_form(hidden, q), esc(text or "")), sess)
+
+    def global_log(self, sess, q):
+        job = q.get("job", "")
+        if job and not NAME_RE.match(job):
+            job = ""
+        text = self.filtered(os.path.join(LOG_DIR, "vaultsync.log"), q, 2000) or ""
+        if job:
+            text = "".join(l for l in text.splitlines(True) if "[%s]" % job in l)
+        hidden = '<input name="job" value="%s" placeholder="job">' % esc(job)
+        self.page("Log global", "%s<pre>%s</pre>" % (self.filter_form(hidden, q), esc(text)), sess)
+
+    # --- POST ---
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if not self.same_origin():
+            return self.send(403, "origine refusée", "text/plain; charset=utf-8")
+        data = self.form()
+        if data is None:
+            return self.send(413, "requête trop grande", "text/plain; charset=utf-8")
+        if path == "/login":
+            return self.do_login(data)
+        sess = self.session()
+        if not sess:
+            return self.redirect("/login")
+        if not hmac.compare_digest(data.get("csrf", ""), sess["csrf"]):
+            return self.send(403, "jeton CSRF invalide", "text/plain; charset=utf-8")
+        if path == "/logout":
+            with lock:
+                sessions.pop(sess["token"], None)
+            return self.redirect("/login", [("Set-Cookie", "vs_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
+        if path == "/action":
+            return self.do_action(sess, data)
+        self.send(404, "inconnu", "text/plain; charset=utf-8")
+
+    def do_login(self, data):
+        ip, now = self.client_address[0], time.time()
+        with lock:
+            recent = [t for t in fails.get(ip, []) if now - t < max(FAIL_WINDOW, LOCKOUT)]
+            fails[ip] = recent
+            locked = len(recent) >= MAX_FAILS and now - recent[-1] < LOCKOUT
+        if locked:
+            self.log_message("connexion refusée : %s verrouillée", ip)
+            return self.login_page("Trop de tentatives : réessayez dans 15 minutes.", 429)
+        user = data.get("user", "")
+        if not check_password(user, data.get("password", "")):
+            with lock:
+                fails.setdefault(ip, []).append(now)
+            self.log_message("échec de connexion pour %r", user[:64])
+            time.sleep(1)
+            return self.login_page("Identifiant ou mot de passe incorrect.", 401)
+        with lock:
+            fails.pop(ip, None)
+            token = secrets.token_urlsafe(32)
+            sessions[token] = {"user": user, "csrf": secrets.token_urlsafe(32), "created": now, "last": now}
+        self.log_message("connexion de %r", user)
+        self.redirect("/", [("Set-Cookie", "vs_session=%s; Path=/; HttpOnly; SameSite=Strict" % token)])
+
+    def do_action(self, sess, data):
+        name, action = data.get("job", ""), data.get("action", "")
+        j = self.find_job(name)
+        if not j or action not in ACTIONS:
+            return self.page("Action refusée", "<p>Job ou action inconnu.</p>", sess, 400)
+        argv, label, sync = ACTIONS[action]
+        if action in ("enable", "disable"):
+            args = ["enable" if action == "enable" else "disable", name]
+        elif argv[0] == "test-hook":
+            args = ["test-hook", name, argv[2]]
+        else:
+            args = argv + [name]
+        self.log_message("action %s sur %s par %r", action, name, sess["user"])
+        back = '<p><a href="/job?name=%s">retour au job</a></p>' % esc(name)
+        if not sync:
+            subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG] + args, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return self.page("%s lancée" % label.capitalize(), "<p>Le job %s a été lancé en arrière-plan.</p>%s" % (esc(name), back), sess)
+        rc, out, err = vs(args)
+        confirm = ""
+        if action in ("install-preview", "uninstall-preview"):
+            real = action.replace("-preview", "")
+            changes = [l for l in out.splitlines() if l.startswith(("ajoute", "remplace", "retire"))]
+            if changes:
+                confirm = "<p>Confirmer la modification du crontab ?</p>" + self.action_button(sess, name, real, "Confirmer")
+            elif "déjà à jour" in out:
+                confirm = "<p>La tâche cron est déjà à jour.</p>"
+            else:
+                confirm = '<p class="err">Rien à confirmer (voir la sortie ci-dessus).</p>'
+        text = SECRET_RE.sub(r"\1****", out + err)
+        status = "succès" if rc == 0 or action.endswith("-preview") else "échec (code %d)" % rc
+        self.page("%s : %s" % (label.capitalize(), name), "<p>Résultat : %s</p><pre>%s</pre>%s%s"
+                  % (esc(status), esc(text), confirm, back), sess)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+
+if __name__ == "__main__":
+    srv = Server((BIND, PORT), Handler)
+    print("vaultsync-web listening on %s:%d" % (BIND, PORT), flush=True)
+    srv.serve_forever()
+PYEOF
+}
+
 not_yet() { die "$E_NOTIMPL" "'$1' sera disponible à l'étape $2"; }
 
 usage() {
@@ -2217,12 +2743,17 @@ Commandes :
   uninstall [job]       retire les lignes cron marquées par $PROG
   run <job>             exécute un job (appelé par cron)
   dry-run <job>         simule un job sans rien copier ni supprimer
-  list | status [job]   liste les jobs ou détaille un job
+  list [--porcelain]    liste les jobs (--porcelain : format machine)
+  status [job]          liste les jobs ou détaille un job
   check                 valide la configuration
   test-hook <job> [success|failure]
                         exécute le hook du job avec des variables de test
   deps [--check]        vérifie (et installe après confirmation) les dépendances
-  web start|stop|status page web de consultation et de pilotage
+  web start|stop|status page web de consultation et de pilotage (python3)
+  web passwd [user]     crée ou change un compte de la page web
+  web static            génère la page HTML statique (repli sans python3)
+  enable|disable <job>  active ou désactive un job
+  show <job>            affiche les paramètres du job (secrets masqués)
 
 Options :
   -c FICHIER   fichier de configuration (défaut : $CONFIG_FILE)
@@ -2262,7 +2793,7 @@ main() {
 		valid_name "$1" || die "$E_USAGE" "nom de job invalide : $1"
 		if [ "$_cmd" = run ]; then run_job "$1" 0; else run_job "$1" 1; fi
 		;;
-	list) [ $# -eq 0 ] || die "$E_USAGE" "usage : $PROG list"; cmd_list ;;
+	list) [ $# -le 1 ] || die "$E_USAGE" "usage : $PROG list [--porcelain]"; cmd_list "$@" ;;
 	status)
 		[ $# -le 1 ] || die "$E_USAGE" "usage : $PROG status [job]"
 		cmd_status "$@"
@@ -2274,7 +2805,15 @@ main() {
 	install) cmd_install "$@" ;;
 	uninstall) cmd_uninstall "$@" ;;
 	deps) cmd_deps "$@" ;;
-	web) not_yet web 7 ;;
+	web) cmd_web "$@" ;;
+	enable | disable)
+		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"
+		if [ "$_cmd" = enable ]; then cmd_enable "$1" yes; else cmd_enable "$1" no; fi
+		;;
+	show)
+		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG show <job>"
+		cmd_show "$1"
+		;;
 	help) usage ;;
 	*) die "$E_USAGE" "commande inconnue : $_cmd (voir $PROG -h)" ;;
 	esac
