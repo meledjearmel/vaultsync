@@ -173,7 +173,7 @@ sed -i "s|^source=.*|source=$TMP/absent|" "$VAULTSYNC_CONFIG"
 code 'source absente -> 8' 8 vs run web
 conf incremental
 sed -i 's/^protocol=ssh/protocol=smb/' "$VAULTSYNC_CONFIG"
-code 'protocole non encore disponible -> 20' 20 vs run web
+code 'smb sans smb_share ni smb_mount -> 3' 3 vs run web
 ok 'aucun répertoire temporaire laissé' test -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'vaultsync.*' -user "$(id -u)" 2>/dev/null)"
 
 printf '%s (transferts) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"

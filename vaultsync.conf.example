@@ -37,3 +37,50 @@ min_free_mb=100
 # hooks : reçoivent VAULTSYNC_JOB, VAULTSYNC_STATUS, VAULTSYNC_EXIT_CODE,
 # VAULTSYNC_LOG, VAULTSYNC_DURATION, VAULTSYNC_ATTEMPTS, VAULTSYNC_TEST
 on_failure=/usr/local/bin/alerte.sh
+
+# --- Autres protocoles -------------------------------------------------------
+# secrets_file : fichier chmod 600 contenant « password=... » (et « domain=... »
+# pour SMB). Le mot de passe n'apparaît ni dans les logs ni dans la ligne cron.
+
+[documents-sftp]
+protocol=sftp
+host=nas.example.lan
+user=backup
+ssh_key=/home/vaultsync/.ssh/id_ed25519
+source=/srv/documents
+destination=backups/documents
+mode=incremental
+schedule=daily 01:15
+
+[photos-ftps]
+protocol=ftps
+host=ftp.example.lan
+user=backup
+secrets_file=/home/vaultsync/.config/vaultsync/ftp.secret
+# tls_verify=no seulement pour un certificat auto-signé de confiance
+tls_verify=yes
+source=/srv/photos
+destination=photos
+mode=full@sun,archive@1
+schedule=weekly sun 04:00
+
+# SMB par smbclient : modes full et archive uniquement
+[compta-smb]
+protocol=smb
+host=fileserver.example.lan
+smb_share=sauvegardes
+user=backup
+secrets_file=/home/vaultsync/.config/vaultsync/smb.secret
+source=/srv/compta
+destination=compta
+mode=archive
+schedule=daily 23:00
+
+# SMB par partage monté (fstab, CIFS) : tous les modes, comme en SSH
+[mails-smb]
+protocol=smb
+smb_mount=/mnt/sauvegardes
+source=/var/mail
+destination=mails
+mode=incremental
+schedule=hourly 10

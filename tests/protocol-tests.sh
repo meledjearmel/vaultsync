@@ -1,0 +1,218 @@
+#!/bin/sh
+# Tests de l'étape 5 : SFTP, FTP, FTPS (lftp), SMB (smbclient et partage
+# monté) contre les serveurs du conteneur, et la sous-commande deps.
+# À lancer via tests/docker-test.sh (serveurs démarrés par services.sh).
+# shellcheck disable=SC2016 # sh -c '...' : expansion voulue côté sous-shell
+set -u
+
+SHELL_UNDER_TEST=${1:-sh}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT=$ROOT/vaultsync.sh
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP" "$HOME/rt" "$HOME/smbshare/rt" "$HOME/mnt"' EXIT
+
+export VAULTSYNC_CONFIG="$TMP/vaultsync.conf"
+export VAULTSYNC_LOG_DIR="$TMP/log"
+export VAULTSYNC_STATE_DIR="$TMP/state"
+export VAULTSYNC_NET_TIMEOUT=5
+SRC=$TMP/src
+SEC=$TMP/secrets
+printf 'password=testpass\n' >"$SEC"
+chmod 600 "$SEC"
+printf 'password=wrong\n' >"$TMP/badsec"
+chmod 600 "$TMP/badsec"
+
+PASS=0
+FAIL=0
+vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+ok() {
+	_d=$1; shift
+	if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s\n' "$_d"; fi
+}
+code() {
+	_d=$1; _w=$2; shift 2
+	"$@" >"$TMP/out" 2>&1 </dev/null
+	_g=$?
+	if [ "$_g" -eq "$_w" ]; then PASS=$((PASS + 1)); else
+		FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s (attendu %s, obtenu %s)\n' "$_d" "$_w" "$_g"
+		sed 's/^/    | /' "$TMP/out" | tail -n 15
+	fi
+}
+
+reset_src() {
+	rm -rf "$SRC"
+	mkdir -p "$SRC/sub"
+	echo v1 >"$SRC/a.txt"
+	echo b >"$SRC/sub/b.txt"
+}
+
+conf() { # protocole destination mode [options...]
+	_p=$1; _dst=$2; _m=$3; shift 3
+	{
+		printf '[j]\nprotocol=%s\nsource=%s\ndestination=%s\nmode=%s\nretries=0\n' "$_p" "$SRC" "$_dst" "$_m"
+		for _o in "$@"; do printf '%s\n' "$_o"; done
+	} >"$VAULTSYNC_CONFIG"
+	chmod 600 "$VAULTSYNC_CONFIG"
+}
+
+mk_old() { # base locale de la destination
+	mkdir -p "$1/history/20200101-000000" "$1/full/20200101-000000" "$1/full/20200102-000000" "$1/archives"
+	: >"$1/archives/j-20200101-000000.tar.gz"
+	: >"$1/archives/j-20200105-000000.tar.gz"
+	: >"$1/archives/notes.txt"
+}
+
+check_retention() { # base locale
+	ok "$P : vieil history supprimé" test ! -e "$1/history/20200101-000000"
+	ok "$P : vieille copie complète supprimée" test ! -e "$1/full/20200101-000000"
+	ok "$P : copie complète la plus récente gardée" test -d "$1/full/20200102-000000"
+	ok "$P : vieille archive supprimée" test ! -e "$1/archives/j-20200101-000000.tar.gz"
+	ok "$P : archive la plus récente gardée" test -e "$1/archives/j-20200105-000000.tar.gz"
+	ok "$P : fichier étranger intact" test -e "$1/archives/notes.txt"
+}
+
+# ---------------------------------------------------------------- lftp
+for P in sftp ftp ftps; do
+	BASE=$HOME/rt/$P
+	case $P in
+	sftp) AUTH="ssh_key=$HOME/.ssh/id_ed25519" ;;
+	ftp) AUTH="secrets_file=$SEC" ;;
+	ftps) AUTH="secrets_file=$SEC" ;;
+	esac
+	EXTRA='tls_verify=yes'
+	[ "$P" = ftps ] && EXTRA='tls_verify=no'
+	common() { conf "$P" "rt/$P" "$@" host=127.0.0.1 user=tester "$AUTH" "$EXTRA"; }
+
+	reset_src
+	common incremental 'exclude=*.tmp'
+	echo t >"$SRC/x.tmp"
+	code "$P : dry-run incrémental" 0 vs dry-run j
+	ok "$P : dry-run ne crée rien" test ! -e "$BASE"
+	ok "$P : dry-run annonce a.txt" grep -q 'a.txt' "$TMP/out"
+	code "$P : run incrémental" 0 vs run j
+	ok "$P : a.txt copié" test "$(cat "$BASE/current/a.txt" 2>/dev/null)" = v1
+	ok "$P : sous-dossier copié" test -f "$BASE/current/sub/b.txt"
+	ok "$P : exclusion" test ! -e "$BASE/current/x.tmp"
+	sleep 1
+	echo v2 >"$SRC/a.txt"
+	rm "$SRC/sub/b.txt"
+	common incremental delete=yes
+	code "$P : run delete=yes" 0 vs run j
+	ok "$P : a.txt mis à jour" test "$(cat "$BASE/current/a.txt")" = v2
+	ok "$P : b.txt supprimé" test ! -e "$BASE/current/sub/b.txt"
+
+	common full
+	code "$P : full 1" 0 vs run j
+	sleep 1
+	code "$P : full 2" 0 vs run j
+	ok "$P : deux copies complètes" test "$(find "$BASE/full" -mindepth 1 -maxdepth 1 -name '2*' | wc -l)" -eq 2
+	ok "$P : aucun .partial" test -z "$(find "$BASE/full" -name '*.partial')"
+
+	common archive
+	code "$P : archive" 0 vs run j
+	ok "$P : archive présente" test -n "$(find "$BASE/archives" -name 'j-*.tar.gz')"
+	ok "$P : taille vérifiée" grep -q 'intégrité vérifiée (taille)' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+
+	rm -rf "$BASE"
+	common incremental retention_days=7
+	code "$P : run avant rétention" 0 vs run j
+	mk_old "$BASE"
+	code "$P : dry-run rétention" 0 vs dry-run j
+	ok "$P : dry-run annonce la suppression" grep -q 'supprimerait.*history/20200101-000000' "$TMP/out"
+	ok "$P : dry-run ne supprime rien" test -d "$BASE/history/20200101-000000"
+	code "$P : run rétention" 0 vs run j
+	check_retention "$BASE"
+
+	conf "$P" "rt/$P" incremental host=127.0.0.1 user=tester port=2121 "$AUTH" "$EXTRA"
+	code "$P : port fermé -> 9" 9 vs run j
+done
+
+conf ftp rt/ftp incremental host=127.0.0.1 user=tester "secrets_file=$TMP/badsec"
+code 'ftp : mauvais mot de passe -> 10' 10 vs run j
+ok 'ftp : pas de réessai sur auth' grep -q 'pas de réessai' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+conf ftps rt/ftps incremental host=127.0.0.1 user=tester "secrets_file=$SEC" tls_verify=yes
+code 'ftps : certificat auto-signé refusé si tls_verify=yes' 9 vs run j
+conf ftp rt/ftp incremental host=127.0.0.1 user=tester
+code 'ftp sans secrets_file -> 3' 3 vs check
+ok 'mot de passe absent des logs' sh -c '! grep -rq testpass "$1"' _ "$VAULTSYNC_LOG_DIR"
+
+# ---------------------------------------------------------------- smbclient
+P=smb
+BASE=$HOME/smbshare/rt/smb
+smbconf() { conf smb rt/smb "$@" host=127.0.0.1 user=tester smb_share=backup "secrets_file=$SEC"; }
+reset_src
+smbconf full
+code 'smb : dry-run full' 0 vs dry-run j
+ok 'smb : dry-run ne crée rien' test ! -e "$BASE"
+code 'smb : full 1' 0 vs run j
+ok 'smb : a.txt copié' test "$(cat "$BASE"/full/*/a.txt 2>/dev/null)" = v1
+ok 'smb : sous-dossier copié' test -n "$(find "$BASE/full" -name b.txt)"
+sleep 1
+code 'smb : full 2' 0 vs run j
+ok 'smb : deux copies complètes' test "$(find "$BASE/full" -mindepth 1 -maxdepth 1 -name '2*' | wc -l)" -eq 2
+ok 'smb : aucun .partial' test -z "$(find "$BASE/full" -name '*.partial')"
+smbconf archive
+code 'smb : archive' 0 vs run j
+ok 'smb : archive présente' test -n "$(find "$BASE/archives" -name 'j-*.tar.gz')"
+rm -rf "$BASE"
+smbconf archive retention_days=7
+code 'smb : run avant rétention' 0 vs run j
+mk_old "$BASE"
+code 'smb : run rétention' 0 vs run j
+ok 'smb : vieil history supprimé' test ! -e "$BASE/history/20200101-000000"
+ok 'smb : vieille copie complète supprimée' test ! -e "$BASE/full/20200101-000000"
+ok 'smb : copie complète la plus récente gardée' test -d "$BASE/full/20200102-000000"
+ok 'smb : vieilles archives supprimées (une plus récente existe)' test ! -e "$BASE/archives/j-20200105-000000.tar.gz"
+ok 'smb : archive du jour gardée' test -n "$(find "$BASE/archives" -name 'j-2026*.tar.gz' -o -name 'j-20[3-9]*.tar.gz')"
+ok 'smb : fichier étranger intact' test -e "$BASE/archives/notes.txt"
+smbconf full min_free_mb=999999999
+code 'smb : espace insuffisant -> 11' 11 vs run j
+conf smb rt/smb full host=127.0.0.1 user=tester smb_share=backup "secrets_file=$TMP/badsec"
+code 'smb : mauvais mot de passe -> 10' 10 vs run j
+smbconf incremental
+code 'smb : incrémental sans smb_mount refusé -> 3' 3 vs check
+ok 'smb : message smb_mount' grep -q 'smb_mount' "$TMP/out"
+ok 'smb : mot de passe absent des logs' sh -c '! grep -rq testpass "$1"' _ "$VAULTSYNC_LOG_DIR"
+
+# ---------------------------------------------------------------- smb monté
+P=smb-mount
+mkdir -p "$HOME/mnt"
+BASE=$HOME/mnt/rt
+reset_src
+conf smb rt incremental "smb_mount=$HOME/mnt" retention_days=7
+code 'smb monté : non monté -> 8' 8 vs run j
+ok 'smb monté : rien écrit' test ! -e "$BASE"
+export VAULTSYNC_SKIP_MOUNTCHECK=1
+code 'smb monté : run' 0 vs run j
+ok 'smb monté : a.txt' test -f "$BASE/current/a.txt"
+sleep 1
+echo v3 >"$SRC/a.txt"
+code 'smb monté : run 2' 0 vs run j
+ok 'smb monté : historique conservé' grep -qx v1 "$BASE"/history/*/a.txt
+mk_old "$BASE"
+code 'smb monté : rétention' 0 vs run j
+check_retention "$BASE"
+unset VAULTSYNC_SKIP_MOUNTCHECK
+
+# ---------------------------------------------------------------- deps
+rm -f "$VAULTSYNC_CONFIG"
+code 'deps --check : tout présent' 0 vs deps --check
+code 'deps --check : manquants -> 12' 12 env VAULTSYNC_DEPS_HIDE='lftp gpg' "$SHELL_UNDER_TEST" "$SCRIPT" deps --check
+ok 'deps : lftp signalé absent' grep -q '^lftp  *absent' "$TMP/out"
+ok 'deps : paquet gnupg proposé' grep -q '^gpg  *absent  *gnupg' "$TMP/out"
+mkdir -p "$TMP/fakebin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\n' "$TMP/sudo.log" >"$TMP/fakebin/sudo"
+chmod +x "$TMP/fakebin/sudo"
+code 'deps sans -y ni terminal : refus' 12 env PATH="$TMP/fakebin:$PATH" VAULTSYNC_DEPS_HIDE=lftp "$SHELL_UNDER_TEST" "$SCRIPT" deps
+ok 'deps : sudo non appelé sans confirmation' test ! -f "$TMP/sudo.log"
+code 'deps -y : installation demandée' 12 env PATH="$TMP/fakebin:$PATH" VAULTSYNC_DEPS_HIDE=lftp "$SHELL_UNDER_TEST" "$SCRIPT" -y deps
+ok 'deps : commande apt-get via sudo' grep -q 'apt-get install -y lftp' "$TMP/sudo.log"
+ok 'deps : vérification après installation' grep -q 'toujours absent' "$TMP/out"
+printf '[s]\nprotocol=smb\nsmb_mount=/mnt/x\nsource=/tmp\ndestination=d\n' >"$VAULTSYNC_CONFIG"
+chmod 600 "$VAULTSYNC_CONFIG"
+code 'deps selon la config' 12 env VAULTSYNC_DEPS_HIDE=mount.cifs "$SHELL_UNDER_TEST" "$SCRIPT" deps --check
+ok 'deps : cifs-utils pour smb_mount' grep -q 'mount.cifs  *absent  *cifs-utils' "$TMP/out"
+ok 'deps : lftp non requis' sh -c '! grep -q "^lftp" "$1"' _ "$TMP/out"
+
+printf '%s (protocoles) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

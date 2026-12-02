@@ -28,7 +28,8 @@ E_NOTIMPL=20     # fonctionnalité pas encore disponible
 
 JOB_KEYS='enabled protocol host user port source destination mode schedule
 retention_days delete exclude gpg gpg_recipient ssh_key secrets_file
-on_success on_failure retries retry_delay retry_backoff job_timeout min_free_mb'
+on_success on_failure retries retry_delay retry_backoff job_timeout min_free_mb
+smb_share smb_mount tls_verify'
 GLOBAL_KEYS='max_parallel queue_timeout log_max_kb log_keep log_retention_days
 web_bind web_port'
 
@@ -243,6 +244,7 @@ job_load() {
 	J_retention_days=0; J_delete=no; J_exclude=''; J_gpg=no; J_gpg_recipient=''
 	J_ssh_key=''; J_secrets_file=''; J_on_success=''; J_on_failure=''
 	J_retries=3; J_retry_delay=300; J_retry_backoff=no; J_job_timeout=0; J_min_free_mb=100
+	J_smb_share=""; J_smb_mount=""; J_tls_verify=yes
 	config_jobs | grep -qx -- "$1" || return 1
 	while IFS= read -r _l; do
 		[ -n "$_l" ] || continue
@@ -271,6 +273,9 @@ job_load() {
 		retry_backoff) J_retry_backoff=$_v ;;
 		job_timeout) J_job_timeout=$_v ;;
 		min_free_mb) J_min_free_mb=$_v ;;
+		smb_share) J_smb_share=$_v ;;
+		smb_mount) J_smb_mount=$_v ;;
+		tls_verify) J_tls_verify=$_v ;;
 		esac
 	done <<EOF
 $(config_dump "$1")
@@ -401,14 +406,40 @@ job_validate() { # suppose job_load déjà fait
 	'') verr "protocol manquant (ssh, sftp, smb, ftp, ftps)" ;;
 	*) verr "protocol inconnu : $J_protocol" ;;
 	esac
-	case $J_host in
-	'') verr "host manquant" ;;
-	-* | *[!A-Za-z0-9._:-]*) verr "host invalide : $J_host" ;;
+	# smb monté (smb_mount) : ni hôte ni utilisateur, la destination est locale
+	if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
+		case $J_host in
+		'') verr "host manquant" ;;
+		-* | *[!A-Za-z0-9._:-]*) verr "host invalide : $J_host" ;;
+		esac
+		case $J_user in
+		'') verr "user manquant" ;;
+		-* | *[!A-Za-z0-9._@-]*) verr "user invalide : $J_user" ;;
+		esac
+	fi
+	case $J_protocol in
+	ftp | ftps)
+		[ -n "$J_secrets_file" ] || verr "$J_protocol exige secrets_file (password=...)"
+		;;
+	smb)
+		if [ -n "$J_smb_mount" ]; then
+			case $J_smb_mount in /*) ;; *) verr "smb_mount doit être un chemin absolu" ;; esac
+		else
+			case $J_smb_share in
+			'') verr "smb exige smb_share (nom du partage) ou smb_mount (partage monté)" ;;
+			*[!A-Za-z0-9._\$-]*) verr "smb_share invalide : $J_smb_share" ;;
+			esac
+			[ -n "$J_secrets_file" ] || verr "smb (smbclient) exige secrets_file (password=..., domain=...)"
+			case ",$J_mode" in
+			*,incremental*) verr "mode incremental impossible avec smbclient : utilisez smb_mount" ;;
+			esac
+			case "$J_source$J_destination" in
+			*'"'* | *';'*) verr "guillemet ou ; interdits dans source et destination avec smbclient" ;;
+			esac
+		fi
+		;;
 	esac
-	case $J_user in
-	'') verr "user manquant" ;;
-	-* | *[!A-Za-z0-9._@-]*) verr "user invalide : $J_user" ;;
-	esac
+	is_bool "$J_tls_verify" || verr "tls_verify doit valoir yes ou no"
 	if [ -n "$J_port" ]; then
 		{ is_uint "$J_port" && [ "$J_port" -ge 1 ] && [ "$J_port" -le 65535 ]; } || verr "port invalide : $J_port"
 	fi
@@ -773,23 +804,71 @@ epoch_to_stamp() { # secondes epoch -> STAMP UTC (calcul pur, sans date -d)
 	}'
 }
 
-ssh_setup() {
-	SSH_E="${VAULTSYNC_SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=${VAULTSYNC_SSH_TIMEOUT:-20}"
+# --- Moteurs de transfert (SPEC §4) ---------------------------------------------
+# ENGINE=rsync : ssh (rsync sur ssh) et smb monté (smb_mount : destination locale)
+# ENGINE=lftp  : sftp, ftp, ftps (FTPS explicite, AUTH TLS)
+# ENGINE=smb   : smbclient (modes full et archive uniquement)
+# Chaque moteur fournit : check_<e>, mode_incremental_<e>, mode_full_<e>,
+# archive_upload_<e>, list_<e> (pour la rétention) et rm_<e>.
+
+backend_setup() {
+	RSYNC=${VAULTSYNC_RSYNC:-rsync}
+	LOCAL_DEST=0
+	SECRET_PASSWORD=''
+	SSH_E="${VAULTSYNC_SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=${VAULTSYNC_NET_TIMEOUT:-20}"
 	[ -n "$J_port" ] && SSH_E="$SSH_E -p $J_port"
 	[ -n "$J_ssh_key" ] && SSH_E="$SSH_E -i $J_ssh_key"
-	RSYNC=${VAULTSYNC_RSYNC:-rsync}
 	REMOTE="$J_user@$J_host"
-	QD=$(squote "$J_destination")
+	DEST_PATH=$J_destination
+	case $J_protocol in
+	ssh) ENGINE=rsync; RDEST="$REMOTE:$DEST_PATH" ;;
+	smb)
+		if [ -n "$J_smb_mount" ]; then
+			ENGINE=rsync; LOCAL_DEST=1
+			DEST_PATH=${J_smb_mount%/}/$J_destination
+			RDEST=$DEST_PATH
+		else
+			ENGINE=smb
+		fi
+		;;
+	sftp | ftp | ftps) ENGINE=lftp ;;
+	esac
+	QD=$(squote "$DEST_PATH")
+}
+
+engine_deps() { # commandes nécessaires au job chargé
+	printf '%s\n' tar gzip awk
+	case $J_protocol in
+	ssh) printf '%s\n' "$RSYNC" "${VAULTSYNC_SSH:-ssh}" ;;
+	sftp) printf '%s\n' lftp ssh ;;
+	ftp | ftps) printf '%s\n' lftp ;;
+	smb) if [ -n "$J_smb_mount" ]; then printf '%s\n' "$RSYNC"; else printf '%s\n' smbclient; fi ;;
+	esac
+	is_true "$J_gpg" && printf '%s\n' gpg
+	return 0
+}
+
+secret_get() { # clé -> valeur lue dans secrets_file (jamais journalisée)
+	awk -v k="$1" '{ sub(/\r$/, "") } index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { if (v != "") print v }' "$J_secrets_file"
+}
+
+is_mounted() {
+	[ "${VAULTSYNC_SKIP_MOUNTCHECK:-0}" = 1 ] && return 0
+	if command -v mountpoint >/dev/null 2>&1; then
+		mountpoint -q -- "$1"
+	else
+		awk -v m="${1%/}" '$2 == m { f = 1 } END { exit !f }' /proc/mounts 2>/dev/null
+	fi
 }
 
 # Classe une erreur : ERR_CODE (code vaultsync) et TRANSIENT (1 = réessayable)
 classify_err() { # code fichier_erreurs
 	TRANSIENT=0
-	if grep -qE 'Permission denied \(|Permission denied, please|Host key verification failed|Authentication failed|Too many authentication failures' "$2" 2>/dev/null; then
+	if grep -qE 'Permission denied \(|Permission denied, please|Host key verification failed|Authentication failed|Too many authentication failures|Login incorrect|Login failed|NT_STATUS_LOGON_FAILURE|NT_STATUS_ACCESS_DENIED|NT_STATUS_ACCOUNT_' "$2" 2>/dev/null; then
 		ERR_CODE=$E_AUTH
-	elif grep -qE 'No space left on device|Disk quota exceeded' "$2" 2>/dev/null; then
+	elif grep -qE 'No space left on device|Disk quota exceeded|NT_STATUS_DISK_FULL|^55[2] |^452 ' "$2" 2>/dev/null; then
 		ERR_CODE=$E_DISK
-	elif grep -qiE 'connection (timed out|refused|reset|closed)|network is unreachable|no route to host|could not resolve hostname|temporary failure|broken pipe|timed out|timeout' "$2" 2>/dev/null; then
+	elif grep -qiE 'connection (timed out|refused|reset|closed|lost)|network is unreachable|no route to host|could not resolve hostname|temporary failure|broken pipe|timed out|timeout|max-retries exceeded|not connected|NT_STATUS_(IO_TIMEOUT|CONNECTION_REFUSED|CONNECTION_RESET|HOST_UNREACHABLE|NETWORK_UNREACHABLE)' "$2" 2>/dev/null; then
 		ERR_CODE=$E_TRANSFER; TRANSIENT=1
 	else
 		ERR_CODE=$E_TRANSFER
@@ -797,26 +876,37 @@ classify_err() { # code fichier_erreurs
 	fi
 }
 
+engine_fail() { # code contexte -> journalise et retourne le code vaultsync
+	classify_err "$1" "$WORK_DIR/err"
+	log ERROR "$2 (code $1)$(grep -v '^[[:space:]]*$' "$WORK_DIR/err" | tail -n 1 | sed 's/^/ : /')"
+	return "$ERR_CODE"
+}
+remote_fail() { engine_fail "$@"; }
+
+# --- Moteur rsync -------------------------------------------------------------------
 # remote_sh CMD : exécute CMD sur la destination (stderr dans $WORK_DIR/err)
 remote_sh() {
-	set -f
-	# shellcheck disable=SC2086
-	$SSH_E "$REMOTE" "$1" 2>"$WORK_DIR/err"
-	_rs=$?
-	set +f
+	if [ "$LOCAL_DEST" -eq 1 ]; then
+		sh -c "$1" 2>"$WORK_DIR/err"
+		_rs=$?
+	else
+		set -f
+		# shellcheck disable=SC2086
+		$SSH_E "$REMOTE" "$1" 2>"$WORK_DIR/err"
+		_rs=$?
+		set +f
+	fi
 	[ "$_rs" -eq 0 ] || sed 's/^/[ssh] /' "$WORK_DIR/err" >>"$RUN_LOG"
 	return "$_rs"
 }
 
-remote_fail() { # code_ssh contexte -> journalise et retourne le code vaultsync
-	classify_err "$1" "$WORK_DIR/err"
-	log ERROR "$2 (code $1)$(head -n 1 "$WORK_DIR/err" | sed 's/^/ : /')"
-	return "$ERR_CODE"
-}
-
-# rsync_run ARGS... : rsync via ssh, sortie et stats dans le log du run
+# rsync_run ARGS... : sortie et stats dans le log du run
 rsync_run() {
-	"$RSYNC" -e "$SSH_E" "$@" >"$WORK_DIR/out" 2>"$WORK_DIR/err"
+	if [ "$LOCAL_DEST" -eq 1 ]; then
+		"$RSYNC" "$@" >"$WORK_DIR/out" 2>"$WORK_DIR/err"
+	else
+		"$RSYNC" -e "$SSH_E" "$@" >"$WORK_DIR/out" 2>"$WORK_DIR/err"
+	fi
 	_rr=$?
 	cat "$WORK_DIR/out" >>"$RUN_LOG"
 	sed 's/^/[rsync] /' "$WORK_DIR/err" >>"$RUN_LOG"
@@ -843,82 +933,60 @@ src_arg() { # dossier -> contenu (slash final), fichier -> tel quel
 	if [ -d "$J_source" ]; then printf '%s/' "$J_source"; else printf '%s' "$J_source"; fi
 }
 
-# --- Modes de copie (SPEC §5) -------------------------------------------------
-mode_incremental() {
+check_rsync() {
+	if [ "$LOCAL_DEST" -eq 1 ]; then
+		is_mounted "$J_smb_mount" || {
+			log ERROR "partage SMB non monté : $J_smb_mount (rien n'est copié sur le disque local)"
+			TRANSIENT=0
+			return "$E_PRECHECK"
+		}
+	fi
+	remote_sh true || { remote_fail $? "destination injoignable ($REMOTE)"; return; }
+}
+
+free_kb_rsync() {
+	remote_sh "d=$QD; while [ ! -e \"\$d\" ]; do d=\$(dirname -- \"\$d\"); done; df -Pk -- \"\$d\" | awk 'NR == 2 { print \$4 }'"
+}
+
+mode_incremental_rsync() {
 	if [ "$DRY_RUN" -eq 0 ]; then
-		remote_sh "mkdir -p -- $QD/current" || { remote_fail $? "création de $J_destination/current impossible"; return; }
+		remote_sh "mkdir -p -- $QD/current" || { remote_fail $? "création de $DEST_PATH/current impossible"; return; }
 	fi
 	set -- -a -s --stats -i --exclude-from="$WORK_DIR/excludes" \
 		--backup "--backup-dir=../history/$RUN_STAMP"
 	is_true "$J_delete" && set -- "$@" --delete
 	[ "$DRY_RUN" -eq 1 ] && set -- "$@" -n
-	rsync_run "$@" "$(src_arg)" "$REMOTE:$J_destination/current/"
+	rsync_run "$@" "$(src_arg)" "$RDEST/current/"
 }
 
-mode_full() {
+mode_full_rsync() {
 	_prev=''
 	if [ "$DRY_RUN" -eq 0 ]; then
-		remote_sh "mkdir -p -- $QD/full" || { remote_fail $? "création de $J_destination/full impossible"; return; }
+		remote_sh "mkdir -p -- $QD/full" || { remote_fail $? "création de $DEST_PATH/full impossible"; return; }
 		_prev=$(remote_sh "ls -1 -- $QD/full" | grep -x -- "$D8-$D6" | sort | tail -n 1)
 	fi
 	set -- -a -s --stats -i --exclude-from="$WORK_DIR/excludes"
 	[ -n "$_prev" ] && set -- "$@" "--link-dest=../$_prev"
 	if [ "$DRY_RUN" -eq 1 ]; then
 		set -- "$@" -n
-		rsync_run "$@" "$(src_arg)" "$REMOTE:$J_destination/full/$RUN_STAMP/"
+		rsync_run "$@" "$(src_arg)" "$RDEST/full/$RUN_STAMP/"
 		return
 	fi
 	# copie dans STAMP.partial puis renommage : pas de copie incomplète visible
-	rsync_run "$@" "$(src_arg)" "$REMOTE:$J_destination/full/$RUN_STAMP.partial/" || return
+	rsync_run "$@" "$(src_arg)" "$RDEST/full/$RUN_STAMP.partial/" || return
 	remote_sh "mv -- $QD/full/$RUN_STAMP.partial $QD/full/$RUN_STAMP" ||
 		{ remote_fail $? "finalisation de la copie complète impossible"; return; }
-	log INFO "copie complète : $J_destination/full/$RUN_STAMP${_prev:+ (liens durs vers $_prev)}"
+	log INFO "copie complète : $DEST_PATH/full/$RUN_STAMP${_prev:+ (liens durs vers $_prev)}"
 }
 
-mode_archive() {
-	_an=$J_name-$RUN_STAMP.tar.gz
-	is_true "$J_gpg" && _an=$_an.gpg
-	if [ "$DRY_RUN" -eq 1 ]; then
-		_kb=$(du -sk -- "$J_source" 2>/dev/null | cut -f1)
-		printf 'archive : créerait %s/archives/%s (source : %s Ko avant compression)\n' \
-			"$J_destination" "$_an" "${_kb:-?}"
-		log INFO "dry-run archive : $_an (${_kb:-?} Ko avant compression)"
-		return 0
-	fi
-	_tgz=$WORK_DIR/$J_name-$RUN_STAMP.tar.gz
-	_parent=$(dirname -- "$J_source")
-	_base=$(basename -- "$J_source")
-	if ! tar -C "$_parent" -X "$WORK_DIR/excludes" -czf "$_tgz" -- "$_base" 2>"$WORK_DIR/err"; then
-		sed 's/^/[tar] /' "$WORK_DIR/err" >>"$RUN_LOG"
-		log ERROR "création de l'archive impossible$(tail -n 1 "$WORK_DIR/err" | sed 's/^/ : /')"
-		return "$E_TRANSFER"
-	fi
-	if is_true "$J_gpg"; then
-		if ! gpg --batch --yes --trust-model always -r "$J_gpg_recipient" \
-			-o "$_tgz.gpg" -e "$_tgz" 2>"$WORK_DIR/err"; then
-			sed 's/^/[gpg] /' "$WORK_DIR/err" >>"$RUN_LOG"
-			log ERROR "chiffrement gpg impossible (destinataire $J_gpg_recipient)"
-			return "$E_PRECHECK"
-		fi
-		rm -f "$_tgz"
-	fi
-	_file=$WORK_DIR/$_an
-	_lsz=$(wc -c <"$_file" | tr -d ' ')
-	log INFO "archive créée : $_an ($_lsz octets)"
-	set -- "$_file"
-	if command -v sha256sum >/dev/null 2>&1; then
-		(cd "$WORK_DIR" && sha256sum -- "$_an" >"$_an.sha256")
-	elif command -v shasum >/dev/null 2>&1; then
-		(cd "$WORK_DIR" && shasum -a 256 -- "$_an" >"$_an.sha256")
-	fi
-	[ -s "$_file.sha256" ] && set -- "$@" "$_file.sha256"
-
-	remote_sh "mkdir -p -- $QD/archives" || { remote_fail $? "création de $J_destination/archives impossible"; return; }
-	rsync_run -s --stats "$@" "$REMOTE:$J_destination/archives/" || return
-
+archive_upload_rsync() {
+	remote_sh "mkdir -p -- $QD/archives" || { remote_fail $? "création de $DEST_PATH/archives impossible"; return; }
+	set -- "$ARCH_FILE"
+	[ -n "$ARCH_SHA" ] && set -- "$@" "$ARCH_SHA"
+	rsync_run -s --stats "$@" "$RDEST/archives/" || return
 	# contrôle d'intégrité : checksum distant si possible, sinon taille
-	if [ -s "$_file.sha256" ]; then
-		remote_sh "cd -- $QD/archives && command -v sha256sum >/dev/null 2>&1 || exit 99; sha256sum -c -- $(squote "$_an.sha256")" >/dev/null
+	if [ -n "$ARCH_SHA" ]; then
+		remote_sh "cd -- $QD/archives && command -v sha256sum >/dev/null 2>&1 || exit 99; sha256sum -c -- $(squote "$ARCH_NAME.sha256")" >/dev/null
 		_vr=$?
 		if [ "$_vr" -eq 0 ]; then
 			log INFO "intégrité vérifiée (sha256)"
@@ -930,13 +998,314 @@ mode_archive() {
 			return "$E_TRANSFER"
 		fi
 	fi
-	_rsz=$(remote_sh "wc -c < $QD/archives/$(squote "$_an")" | tr -d ' ')
-	if [ "$_rsz" != "$_lsz" ]; then
-		log ERROR "taille distante ($_rsz) différente de la taille locale ($_lsz)"
+	ARCH_RSIZE=$(remote_sh "wc -c < $QD/archives/$(squote "$ARCH_NAME")" | tr -d ' ')
+	archive_size_check
+}
+
+list_rsync() {
+	remote_sh "cd -- $QD 2>/dev/null || exit 0
+for d in history full archives; do [ -d \"\$d\" ] && ls -1A -- \"\$d\" | sed \"s|^|\$d/|\"; done
+exit 0"
+}
+
+rm_rsync() { # chemins relatifs à la destination
+	_rmargs=''
+	for _v in "$@"; do _rmargs="$_rmargs $(squote "$_v")"; done
+	remote_sh "cd -- $QD && rm -rf --$_rmargs"
+}
+
+# --- Moteur lftp (sftp, ftp, ftps) ----------------------------------------------------
+lq() { # protège une valeur pour un script lftp
+	printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"
+}
+
+lftp_header() {
+	printf 'set cmd:fail-exit yes\nset net:max-retries 1\nset net:timeout %s\n' "${VAULTSYNC_NET_TIMEOUT:-20}"
+	printf 'set net:reconnect-interval-base 5\nset xfer:clobber on\n'
+	case $J_protocol in
+	sftp)
+		_cp="ssh -a -x -o ConnectTimeout=${VAULTSYNC_NET_TIMEOUT:-20}"
+		[ -z "$SECRET_PASSWORD" ] && _cp="$_cp -o BatchMode=yes"
+		[ -n "$J_ssh_key" ] && _cp="$_cp -i $J_ssh_key"
+		printf 'set sftp:connect-program %s\n' "$(lq "$_cp")"
+		_url=sftp
+		;;
+	ftp)
+		printf 'set ftp:ssl-allow no\n'
+		_url=ftp
+		;;
+	ftps)
+		if is_true "$J_tls_verify"; then _tv=yes; else _tv=no; fi
+		printf 'set ftp:ssl-force yes\nset ftp:ssl-protect-data yes\nset ssl:verify-certificate %s\n' "$_tv"
+		_url=ftp
+		;;
+	esac
+	_url="$_url://$J_host${J_port:+:$J_port}"
+	if [ -n "$SECRET_PASSWORD" ]; then
+		printf 'open --env-password -u %s %s\n' "$(lq "$J_user")" "$_url"
+	else
+		printf 'open -u %s %s\n' "$(lq "$J_user,")" "$_url"
+	fi
+}
+
+# lftp_run : script lftp lu sur l'entrée standard ; mot de passe par
+# l'environnement (LFTP_PASSWORD), jamais sur la ligne de commande
+lftp_run() {
+	{ lftp_header; cat; } >"$WORK_DIR/lftp.cmd"
+	if [ -n "$SECRET_PASSWORD" ]; then
+		LFTP_PASSWORD=$SECRET_PASSWORD lftp -f "$WORK_DIR/lftp.cmd" >"$WORK_DIR/out" 2>"$WORK_DIR/err" </dev/null
+	else
+		lftp -f "$WORK_DIR/lftp.cmd" >"$WORK_DIR/out" 2>"$WORK_DIR/err" </dev/null
+	fi
+	_lr=$?
+	cat "$WORK_DIR/out" >>"$RUN_LOG"
+	sed 's/^/[lftp] /' "$WORK_DIR/err" >>"$RUN_LOG"
+	return "$_lr"
+}
+
+lftp_excludes() {
+	while IFS= read -r _x; do
+		printf ' -X %s' "$(lq "$_x")"
+	done <"$WORK_DIR/excludes"
+}
+
+# commande de copie de la source vers DIR (mirror pour un dossier, put sinon)
+lftp_copy() { # dossier_cible options_mirror
+	if [ -d "$J_source" ]; then
+		printf 'mirror -R --no-perms --no-umask -v%s%s %s %s\n' "$2" "$(lftp_excludes)" "$(lq "$J_source")" "$(lq "$1")"
+	else
+		printf 'mkdir -p -f %s\nput -O %s %s\n' "$(lq "$1")" "$(lq "$1")" "$(lq "$J_source")"
+	fi
+}
+
+lftp_stats() {
+	_nf=$(grep -c -e '^Transferring file' -e '^put ' "$WORK_DIR/out")
+	log INFO "fichiers transférés : $_nf"
+}
+
+check_lftp() {
+	printf 'cls -1 >/dev/null\n' | lftp_run || engine_fail $? "destination injoignable ($J_protocol://$J_host)"
+}
+
+mode_incremental_lftp() {
+	log INFO "$J_protocol : pas d'historique des versions remplacées (history/) avec ce protocole"
+	_o=''
+	is_true "$J_delete" && _o="$_o --delete"
+	if [ "$DRY_RUN" -eq 1 ]; then
+		if [ -d "$J_source" ]; then
+			lftp_copy "$DEST_PATH/current" "$_o --dry-run" | lftp_run || { engine_fail $? "simulation lftp en échec"; return; }
+			grep -v '^$' "$WORK_DIR/out"
+		else
+			printf 'incremental : enverrait %s vers %s/current\n' "$J_source" "$DEST_PATH"
+		fi
+		return 0
+	fi
+	{
+		printf 'mkdir -p -f %s\n' "$(lq "$DEST_PATH")"
+		lftp_copy "$DEST_PATH/current" "$_o"
+	} | lftp_run || { engine_fail $? "synchronisation $J_protocol en échec"; return; }
+	lftp_stats
+}
+
+mode_full_lftp() {
+	_p=$DEST_PATH/full/$RUN_STAMP
+	if [ "$DRY_RUN" -eq 1 ]; then
+		if [ -d "$J_source" ]; then
+			lftp_copy "$_p" ' --dry-run' | lftp_run || { engine_fail $? "simulation lftp en échec"; return; }
+			grep -v '^$' "$WORK_DIR/out"
+		else
+			printf 'full : enverrait %s vers %s\n' "$J_source" "$_p"
+		fi
+		return 0
+	fi
+	{
+		printf 'mkdir -p -f %s\n' "$(lq "$DEST_PATH/full")"
+		lftp_copy "$_p.partial" ''
+		printf 'mv %s %s\n' "$(lq "$_p.partial")" "$(lq "$_p")"
+	} | lftp_run || { engine_fail $? "copie complète $J_protocol en échec"; return; }
+	lftp_stats
+	log INFO "copie complète : $_p"
+}
+
+archive_upload_lftp() {
+	{
+		printf 'mkdir -p -f %s\n' "$(lq "$DEST_PATH/archives")"
+		printf 'put -O %s %s\n' "$(lq "$DEST_PATH/archives")" "$(lq "$ARCH_FILE")"
+		[ -n "$ARCH_SHA" ] && printf 'put -O %s %s\n' "$(lq "$DEST_PATH/archives")" "$(lq "$ARCH_SHA")"
+		printf 'cls -1 -s --block-size=1 %s\n' "$(lq "$DEST_PATH/archives/$ARCH_NAME")"
+	} | lftp_run || { engine_fail $? "envoi de l'archive en échec"; return; }
+	ARCH_RSIZE=$(grep -F "$ARCH_NAME" "$WORK_DIR/out" | tail -n 1 | awk '{ print $1 }')
+	archive_size_check
+}
+
+list_lftp() {
+	{
+		printf 'set cmd:fail-exit no\n'
+		for _d in history full archives; do
+			printf 'echo @@%s\ncls -1 %s\n' "$_d" "$(lq "$DEST_PATH/$_d/")"
+		done
+	} | lftp_run
+	awk '/^@@/ { d = substr($0, 3); next }
+		d != "" { n = $0; sub(/\/$/, "", n); sub(/.*\//, "", n); if (n != "") print d "/" n }' "$WORK_DIR/out"
+}
+
+rm_lftp() {
+	for _v in "$@"; do
+		printf 'rm -r -f %s\n' "$(lq "$DEST_PATH/$_v")"
+	done | lftp_run
+}
+
+# --- Moteur smbclient ---------------------------------------------------------------------
+# Les erreurs smbclient (NT_STATUS_*) ne changent pas toujours le code de
+# retour : elles sont recherchées dans la sortie. NAME_COLLISION (mkdir
+# d'un dossier existant) est ignorée.
+smb_run() { # commandes smbclient séparées par ;
+	set -- "//$J_host/$J_smb_share" -A "$WORK_DIR/smbauth" -c "$1"
+	[ -n "$J_port" ] && set -- "$@" -p "$J_port"
+	smbclient "$@" >"$WORK_DIR/out" 2>"$WORK_DIR/err" </dev/null
+	_sr=$?
+	cat "$WORK_DIR/out" >>"$RUN_LOG"
+	sed 's/^/[smbclient] /' "$WORK_DIR/err" >>"$RUN_LOG"
+	grep -h 'NT_STATUS_' "$WORK_DIR/out" >>"$WORK_DIR/err"
+	if [ "$_sr" -eq 0 ] && grep -v 'NT_STATUS_OBJECT_NAME_COLLISION' "$WORK_DIR/err" | grep -q 'NT_STATUS_'; then
+		_sr=1
+	fi
+	return "$_sr"
+}
+
+smb_mkdirs() { # chemin -> « mkdir "a"; mkdir "a/b"; ... »
+	printf '%s\n' "$1" | awk -F/ '{
+		p = ""
+		for (i = 1; i <= NF; i++) {
+			if ($i == "" || $i == ".") continue
+			p = (p == "" ? $i : p "/" $i)
+			printf "mkdir \"%s\"; ", p
+		}
+	}'
+}
+
+smb_auth_write() {
+	{
+		printf 'username=%s\npassword=%s\n' "$J_user" "$SECRET_PASSWORD"
+		_dom=$(secret_get domain)
+		[ -n "$_dom" ] && printf 'domain=%s\n' "$_dom"
+	} >"$WORK_DIR/smbauth"
+	chmod 600 "$WORK_DIR/smbauth"
+}
+
+check_smb() {
+	smb_run 'du' >/dev/null || engine_fail $? "partage injoignable (//$J_host/$J_smb_share)"
+}
+
+free_kb_smb() {
+	smb_run 'du' || return 1
+	awk '/blocks of size/ { s = $5; sub(/\.$/, "", s); print int($6 * s / 1024) }' "$WORK_DIR/out" | tail -n 1
+}
+
+mode_incremental_smb() {
+	log ERROR "mode incremental impossible avec smbclient : utilisez smb_mount (partage monté)"
+	return "$E_CONFIG"
+}
+
+mode_full_smb() {
+	_p=$DEST_PATH/full/$RUN_STAMP
+	if [ "$DRY_RUN" -eq 1 ]; then
+		_n=$(find "$J_source" -type f 2>/dev/null | wc -l | tr -d ' ')
+		_kb=$(du -sk -- "$J_source" 2>/dev/null | cut -f1)
+		printf 'full : copierait %s fichier(s) (%s Ko) vers //%s/%s/%s\n' "$_n" "${_kb:-?}" "$J_host" "$J_smb_share" "$_p"
+		return 0
+	fi
+	[ -s "$WORK_DIR/excludes" ] && log WARN "exclude n'est pas pris en charge par smbclient : ignoré"
+	if [ -d "$J_source" ]; then
+		_c="$(smb_mkdirs "$_p.partial")prompt off; recurse on; lcd \"$J_source\"; cd \"$_p.partial\"; mput *"
+	else
+		_c="$(smb_mkdirs "$_p.partial")put \"$J_source\" \"$_p.partial/$(basename -- "$J_source")\""
+	fi
+	smb_run "$_c" || { engine_fail $? "copie complète SMB en échec"; return; }
+	log INFO "fichiers transférés : $(grep -c '^putting file' "$WORK_DIR/out")"
+	smb_run "rename \"$_p.partial\" \"$_p\"" || { engine_fail $? "finalisation de la copie complète impossible"; return; }
+	log INFO "copie complète : //$J_host/$J_smb_share/$_p"
+}
+
+archive_upload_smb() {
+	_a=$DEST_PATH/archives
+	_c="$(smb_mkdirs "$_a")put \"$ARCH_FILE\" \"$_a/$ARCH_NAME\""
+	[ -n "$ARCH_SHA" ] && _c="$_c; put \"$ARCH_SHA\" \"$_a/$ARCH_NAME.sha256\""
+	smb_run "$_c" || { engine_fail $? "envoi de l'archive en échec"; return; }
+	smb_run "ls \"$_a/$ARCH_NAME\"" || { engine_fail $? "archive introuvable après envoi"; return; }
+	ARCH_RSIZE=$(awk -v n="$ARCH_NAME" '$1 == n { print $3 }' "$WORK_DIR/out")
+	archive_size_check
+}
+
+list_smb() {
+	for _d in history full archives; do
+		smb_run "ls \"$DEST_PATH/$_d/*\"" >/dev/null 2>&1 || continue
+		awk -v d="$_d" '$1 != "." && $1 != ".." && NF >= 3 && $2 ~ /^[A-Z]+$/ { print d "/" $1 }' "$WORK_DIR/out"
+	done
+	return 0
+}
+
+rm_smb() {
+	_c=''
+	for _v in "$@"; do
+		case $_v in
+		archives/*) _c="$_c del \"$DEST_PATH/$_v\";" ;;
+		*) _c="$_c deltree \"$DEST_PATH/$_v\";" ;;
+		esac
+	done
+	smb_run "$_c"
+}
+
+# --- Archive (commune aux moteurs) -------------------------------------------------
+archive_size_check() {
+	if [ "$ARCH_RSIZE" != "$ARCH_SIZE" ]; then
+		log ERROR "taille distante (${ARCH_RSIZE:-?}) différente de la taille locale ($ARCH_SIZE)"
 		TRANSIENT=1
 		return "$E_TRANSFER"
 	fi
 	log INFO "intégrité vérifiée (taille)"
+}
+
+mode_archive() {
+	ARCH_NAME=$J_name-$RUN_STAMP.tar.gz
+	is_true "$J_gpg" && ARCH_NAME=$ARCH_NAME.gpg
+	if [ "$DRY_RUN" -eq 1 ]; then
+		_kb=$(du -sk -- "$J_source" 2>/dev/null | cut -f1)
+		printf 'archive : créerait %s/archives/%s (source : %s Ko avant compression)\n' \
+			"$DEST_PATH" "$ARCH_NAME" "${_kb:-?}"
+		log INFO "dry-run archive : $ARCH_NAME (${_kb:-?} Ko avant compression)"
+		return 0
+	fi
+	_tgz=$WORK_DIR/$J_name-$RUN_STAMP.tar.gz
+	_parent=$(dirname -- "$J_source")
+	_base=$(basename -- "$J_source")
+	if ! tar -C "$_parent" -X "$WORK_DIR/excludes" -czf "$_tgz" -- "$_base" 2>"$WORK_DIR/err"; then
+		sed 's/^/[tar] /' "$WORK_DIR/err" >>"$RUN_LOG"
+		log ERROR "création de l'archive impossible$(tail -n 1 "$WORK_DIR/err" | sed 's/^/ : /')"
+		TRANSIENT=0
+		return "$E_TRANSFER"
+	fi
+	if is_true "$J_gpg"; then
+		if ! gpg --batch --yes --trust-model always -r "$J_gpg_recipient" \
+			-o "$_tgz.gpg" -e "$_tgz" 2>"$WORK_DIR/err"; then
+			sed 's/^/[gpg] /' "$WORK_DIR/err" >>"$RUN_LOG"
+			log ERROR "chiffrement gpg impossible (destinataire $J_gpg_recipient)"
+			TRANSIENT=0
+			return "$E_PRECHECK"
+		fi
+		rm -f "$_tgz"
+	fi
+	ARCH_FILE=$WORK_DIR/$ARCH_NAME
+	ARCH_SIZE=$(wc -c <"$ARCH_FILE" | tr -d ' ')
+	log INFO "archive créée : $ARCH_NAME ($ARCH_SIZE octets)"
+	if command -v sha256sum >/dev/null 2>&1; then
+		(cd "$WORK_DIR" && sha256sum -- "$ARCH_NAME" >"$ARCH_NAME.sha256")
+	elif command -v shasum >/dev/null 2>&1; then
+		(cd "$WORK_DIR" && shasum -a 256 -- "$ARCH_NAME" >"$ARCH_NAME.sha256")
+	fi
+	ARCH_SHA=''
+	[ -s "$ARCH_FILE.sha256" ] && ARCH_SHA=$ARCH_FILE.sha256
+	"archive_upload_$ENGINE"
 }
 
 # --- Rétention (SPEC §6) ------------------------------------------------------
@@ -946,9 +1315,7 @@ retention_apply() {
 		return 0
 	fi
 	_cut=$(epoch_to_stamp $(($(now_epoch) - J_retention_days * 86400)))
-	_list=$(remote_sh "cd -- $QD 2>/dev/null || exit 0
-for d in history full archives; do [ -d \"\$d\" ] && ls -1A -- \"\$d\" | sed \"s|^|\$d/|\"; done
-exit 0") || { remote_fail $? "rétention : lecture de la destination impossible"; return; }
+	_list=$("list_$ENGINE") || { engine_fail $? "rétention : lecture de la destination impossible"; return; }
 	# Sélection stricte : seuls les noms créés par vaultsync ; on garde toujours
 	# la copie complète et l'archive les plus récentes.
 	_victims=$(printf '%s\n' "$_list" | awk -v cut="$_cut" -v job="$J_name" -v cur="$RUN_STAMP" \
@@ -969,22 +1336,19 @@ exit 0") || { remote_fail $? "rétention : lecture de la destination impossible"
 	END {
 		for (k = 1; k <= nf; k++) if (full[k] < cut && full[k] != nfull) print "full/" full[k]
 		for (k in arc) if (arc[k] < cut && arc[k] != narc) print k
-	}' | sort)
+	}' | sort -u)
 	if [ -z "$_victims" ]; then
 		log INFO "rétention : rien à supprimer (limite $J_retention_days jours, avant $_cut UTC)"
 		return 0
 	fi
 	if [ "$DRY_RUN" -eq 1 ]; then
-		printf '%s\n' "$_victims" | sed "s|^|rétention : supprimerait $J_destination/|"
+		printf '%s\n' "$_victims" | sed "s|^|rétention : supprimerait $DEST_PATH/|"
 		log INFO "dry-run rétention : $(printf '%s\n' "$_victims" | wc -l | tr -d ' ') élément(s) à supprimer"
 		return 0
 	fi
-	_rmargs=''
-	for _v in $_victims; do
-		_rmargs="$_rmargs $(squote "$_v")"
-		log INFO "rétention : suppression de $J_destination/$_v"
-	done
-	remote_sh "cd -- $QD && rm -rf --$_rmargs" || { remote_fail $? "rétention : suppression impossible"; return; }
+	for _v in $_victims; do log INFO "rétention : suppression de $DEST_PATH/$_v"; done
+	# shellcheck disable=SC2086 # noms validés par l'expression ci-dessus
+	"rm_$ENGINE" $_victims || { engine_fail $? "rétention : suppression impossible"; return; }
 }
 
 # --- job_timeout (SPEC §19) ----------------------------------------------------
@@ -1022,13 +1386,9 @@ watchdog_stop() {
 
 # --- Pré-contrôles (SPEC §17.2) -------------------------------------------------
 precheck_local() {
-	for _dep in "$RSYNC" "${VAULTSYNC_SSH:-ssh}" tar gzip awk; do
+	for _dep in $(engine_deps); do
 		command -v "$_dep" >/dev/null 2>&1 || { log ERROR "dépendance manquante : $_dep (voir '$PROG deps')"; return "$E_DEPS"; }
 	done
-	if is_true "$J_gpg" && ! command -v gpg >/dev/null 2>&1; then
-		log ERROR "dépendance manquante : gpg"
-		return "$E_DEPS"
-	fi
 	if [ ! -e "$J_source" ] || [ ! -r "$J_source" ]; then
 		log ERROR "source absente ou illisible : $J_source"
 		return "$E_PRECHECK"
@@ -1060,10 +1420,17 @@ precheck_local() {
 
 # Destination joignable et espace suffisant (dans la boucle de réessai)
 precheck_remote() {
-	remote_sh true || { remote_fail $? "destination injoignable ($REMOTE)"; return; }
+	"check_$ENGINE" || return
 	[ "$DRY_RUN" -eq 1 ] && return 0
 	[ "$J_min_free_mb" -gt 0 ] || return 0
-	_rfree=$(remote_sh "d=$QD; while [ ! -e \"\$d\" ]; do d=\$(dirname -- \"\$d\"); done; df -Pk -- \"\$d\" | awk 'NR == 2 { print \$4 }'")
+	case $ENGINE in
+	rsync) _rfree=$(free_kb_rsync) ;;
+	smb) _rfree=$(free_kb_smb) ;;
+	*)
+		log INFO "contrôle d'espace distant indisponible avec $J_protocol : ignoré"
+		return 0
+		;;
+	esac
 	if ! is_uint "$_rfree"; then
 		log WARN "espace libre distant inconnu (df indisponible ?) : contrôle ignoré"
 		return 0
@@ -1082,7 +1449,7 @@ job_attempt() {
 	for _m in incremental full archive; do
 		case " $_modes " in *" $_m "*) ;; *) continue ;; esac
 		log INFO "mode $_m : début"
-		"mode_$_m"
+		if [ "$_m" = archive ]; then mode_archive; else "mode_${_m}_$ENGINE"; fi
 		_mrc=$?
 		if [ "$_mrc" -ne 0 ]; then
 			log ERROR "mode $_m : échec (code $_mrc)"
@@ -1103,17 +1470,18 @@ job_execute() {
 	fi
 	log INFO "mode(s) du jour : $_modes"
 
-	case $J_protocol in
-	ssh) ;;
-	*)
-		log ERROR "protocole $J_protocol : disponible à l'étape 5"
-		return "$E_NOTIMPL"
-		;;
-	esac
-	ssh_setup
+	backend_setup
 	precheck_local || return
 
 	WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync.XXXXXX") || { log ERROR "mktemp impossible"; return "$E_GENERIC"; }
+	if [ -n "$J_secrets_file" ]; then
+		SECRET_PASSWORD=$(secret_get password)
+		if [ -z "$SECRET_PASSWORD" ] && { [ "$ENGINE" = smb ] || [ "$J_protocol" = ftp ] || [ "$J_protocol" = ftps ]; }; then
+			log ERROR "aucun « password= » dans $J_secrets_file"
+			return "$E_PRECHECK"
+		fi
+	fi
+	[ "$ENGINE" = smb ] && smb_auth_write
 	printf '%s\n' "$J_exclude" | tr ',' '\n' | sed -e 's/^[ \t]*//' -e 's/[ \t]*$//' -e '/^$/d' >"$WORK_DIR/excludes"
 	RUN_STAMP=$(utc_stamp)
 
@@ -1305,6 +1673,121 @@ cmd_check() {
 	printf 'configuration valide : %s (%s job(s))\n' "$CONFIG_FILE" "$(config_jobs | wc -l | tr -d ' ')"
 }
 
+# --- deps (SPEC §4, §16.1) -------------------------------------------------------
+# Commandes requises selon les jobs configurés (toutes s'il n'y a pas de
+# configuration), avec python3 pour la page web.
+deps_needed() {
+	printf '%s\n' tar gzip awk crontab python3
+	if [ ! -r "$CONFIG_FILE" ]; then
+		printf '%s\n' rsync ssh gpg lftp smbclient
+		return 0
+	fi
+	for _j in $(config_jobs); do
+		job_load "$_j"
+		case $J_protocol in
+		ssh) printf '%s\n' rsync ssh ;;
+		sftp) printf '%s\n' lftp ssh ;;
+		ftp | ftps) printf '%s\n' lftp ;;
+		smb)
+			if [ -n "$J_smb_mount" ]; then printf '%s\n' rsync mount.cifs; else printf '%s\n' smbclient; fi
+			;;
+		esac
+		is_true "$J_gpg" && printf '%s\n' gpg
+	done
+	return 0
+}
+
+has_cmd() {
+	# VAULTSYNC_DEPS_HIDE : commandes à considérer absentes (tests)
+	case " ${VAULTSYNC_DEPS_HIDE:-} " in *" $1 "*) return 1 ;; esac
+	command -v "$1" >/dev/null 2>&1 && return 0
+	[ "$1" = mount.cifs ] && { [ -x /sbin/mount.cifs ] || [ -x /usr/sbin/mount.cifs ]; }
+}
+
+pkg_manager() {
+	for _pm in apt-get dnf yum apk pacman zypper; do
+		command -v "$_pm" >/dev/null 2>&1 && { printf '%s\n' "$_pm"; return 0; }
+	done
+	return 1
+}
+
+pkg_name() { # commande gestionnaire -> paquet
+	case $1 in
+	rsync | lftp | tar | gzip) printf '%s' "$1" ;;
+	awk) printf 'gawk' ;;
+	mount.cifs) printf 'cifs-utils' ;;
+	ssh)
+		case $2 in
+		apt-get | apk) printf 'openssh-client' ;;
+		pacman) printf 'openssh' ;;
+		*) printf 'openssh-clients' ;;
+		esac
+		;;
+	crontab) if [ "$2" = apt-get ]; then printf 'cron'; else printf 'cronie'; fi ;;
+	gpg)
+		case $2 in
+		dnf | yum) printf 'gnupg2' ;;
+		zypper) printf 'gpg2' ;;
+		*) printf 'gnupg' ;;
+		esac
+		;;
+	smbclient) case $2 in apt-get | pacman) printf 'smbclient' ;; *) printf 'samba-client' ;; esac ;;
+	python3) if [ "$2" = pacman ]; then printf 'python'; else printf 'python3'; fi ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+
+cmd_deps() {
+	_check_only=0
+	case ${1:-} in
+	--check) _check_only=1 ;;
+	'') ;;
+	*) die "$E_USAGE" "usage : $PROG deps [--check]" ;;
+	esac
+	_pm=$(pkg_manager) || _pm=''
+	_missing=''
+	_pkgs=''
+	printf '%-12s %-8s %s\n' COMMANDE ETAT PAQUET
+	for _c in $(deps_needed | awk '!seen[$0]++'); do
+		_pk=$(pkg_name "$_c" "${_pm:-apt-get}")
+		if has_cmd "$_c"; then
+			printf '%-12s %-8s %s\n' "$_c" ok "$_pk"
+		else
+			printf '%-12s %-8s %s\n' "$_c" absent "$_pk"
+			_missing="$_missing $_c"
+			case " $_pkgs " in *" $_pk "*) ;; *) _pkgs="$_pkgs $_pk" ;; esac
+		fi
+	done
+	if [ -z "$_missing" ]; then
+		printf 'toutes les dépendances sont présentes\n'
+		return 0
+	fi
+	[ "$_check_only" -eq 1 ] && exit "$E_DEPS"
+	[ -n "$_pm" ] || die "$E_DEPS" "aucun gestionnaire de paquets reconnu (apt, dnf, yum, apk, pacman, zypper) : installez$_pkgs à la main"
+	case $_pm in
+	apt-get) _ic="apt-get update && apt-get install -y$_pkgs" ;;
+	dnf | yum) _ic="$_pm install -y$_pkgs" ;;
+	apk) _ic="apk add$_pkgs" ;;
+	pacman) _ic="pacman -S --needed --noconfirm$_pkgs" ;;
+	zypper) _ic="zypper --non-interactive install$_pkgs" ;;
+	esac
+	if [ "$(id -u)" -eq 0 ]; then
+		_run=''
+	elif command -v sudo >/dev/null 2>&1; then
+		_run='sudo '
+	else
+		die "$E_DEPS" "droits root nécessaires : lancez en root « $_ic »"
+	fi
+	printf 'commande : %ssh -c %s\n' "$_run" "$(squote "$_ic")"
+	confirm "Installer les paquets manquants ($_pkgs ) ?" || { printf 'rien installé\n'; exit "$E_DEPS"; }
+	if [ -n "$_run" ]; then sudo sh -c "$_ic"; else sh -c "$_ic"; fi || die "$E_DEPS" "installation en échec"
+	log INFO "deps : installé$_pkgs"
+	_still=''
+	for _c in $_missing; do has_cmd "$_c" || _still="$_still $_c"; done
+	[ -z "$_still" ] || die "$E_DEPS" "toujours absent après installation :$_still"
+	printf 'dépendances installées\n'
+}
+
 not_yet() { die "$E_NOTIMPL" "'$1' sera disponible à l'étape $2"; }
 
 usage() {
@@ -1322,7 +1805,7 @@ Commandes :
   check                 valide la configuration
   test-hook <job> [success|failure]
                         exécute le hook du job avec des variables de test
-  deps                  vérifie et installe les dépendances
+  deps [--check]        vérifie (et installe après confirmation) les dépendances
   web start|stop|status page web de consultation et de pilotage
 
 Options :
@@ -1373,7 +1856,7 @@ main() {
 	setup) not_yet setup 6 ;;
 	install) cmd_install "$@" ;;
 	uninstall) cmd_uninstall "$@" ;;
-	deps) not_yet deps 5 ;;
+	deps) cmd_deps "$@" ;;
 	web) not_yet web 7 ;;
 	help) usage ;;
 	*) die "$E_USAGE" "commande inconnue : $_cmd (voir $PROG -h)" ;;
