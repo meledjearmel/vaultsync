@@ -100,7 +100,8 @@ web_start() {
 	mkdir -p "$WEB_DIR"
 	[ -f "$SHARE_DIR/web/server.py" ] || die "$E_DEPS" "serveur web introuvable : $SHARE_DIR/web/server.py (VAULTSYNC_SHAREDIR)"
 	cp "$SHARE_DIR/web/server.py" "$WEB_PY"
-	_wl0=$(wc -l <"$LOG_DIR/web.log" 2>/dev/null || echo 0)
+	cp "$SHARE_DIR/web/style.css" "$WEB_DIR/style.css" 2>/dev/null || warn "style.css absent : page web sans mise en forme"
+	_wl0=$(wc -l 2>/dev/null <"$LOG_DIR/web.log" || echo 0)
 	chmod 600 "$WEB_PY"
 	VS_SCRIPT=$(self_path) VS_CONFIG=$(abs_path "$CONFIG_FILE") VS_PASSWD=$WEB_PASSWD \
 		VS_LOG_DIR=$LOG_DIR VS_BIND=$G_web_bind VS_PORT=$G_web_port \

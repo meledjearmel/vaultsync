@@ -305,7 +305,7 @@ host_key_scan() { # hôte port
 }
 
 host_key_fingerprint() { # « type clé »
-	printf 'x %s\n' "$1" | ssh-keygen -lf - 2>/dev/null | awk '{ print $2 " (" $NF ")" }'
+	printf 'x %s\n' "$1" | ssh-keygen -lf - 2>/dev/null | awk '{ print $2 " " $NF }'
 }
 
 # --- Sous-commande dest ----------------------------------------------------------

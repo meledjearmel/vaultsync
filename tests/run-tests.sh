@@ -196,6 +196,7 @@ check 'install.sh' 0 "$SHELL_UNDER_TEST" "$ROOT/install.sh" --prefix "$P"
 assert 'binaire installé' test -x "$P/bin/vaultsync"
 assert 'modules installés' test -f "$P/lib/vaultsync/engines/rsync.sh"
 assert 'serveur web installé' test -f "$P/share/vaultsync/web/server.py"
+assert 'feuille de style installée' test -f "$P/share/vaultsync/web/style.css"
 assert 'exemple installé' test -f "$P/share/vaultsync/vaultsync.conf.example"
 check 'version depuis la copie installée' 0 "$SHELL_UNDER_TEST" "$P/bin/vaultsync" -V
 contains 'version affichée' '^vaultsync '

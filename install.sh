@@ -44,7 +44,7 @@ for _d in "$LIB" "$SHARE"; do rm -rf "$_d.new"; done
 mkdir -p "$LIB.new/engines" "$SHARE.new/web"
 cp "$SRC"/lib/vaultsync/*.sh "$LIB.new/"
 cp "$SRC"/lib/vaultsync/engines/*.sh "$LIB.new/engines/"
-cp "$SRC/share/vaultsync/web/server.py" "$SHARE.new/web/"
+cp "$SRC/share/vaultsync/web/server.py" "$SRC/share/vaultsync/web/style.css" "$SHARE.new/web/"
 cp "$SRC/vaultsync.conf.example" "$SHARE.new/"
 chmod -R u=rwX,go=rX "$LIB.new" "$SHARE.new"
 cp "$SRC/bin/vaultsync" "$BIN.new"

@@ -584,6 +584,8 @@ lib/vaultsync/
   web.sh                    page web : démarrage, comptes, page statique, boot
 share/vaultsync/web/
   server.py                 serveur web (bibliothèque standard Python uniquement)
+  style.css                 design (utilitaires façon Tailwind, servi localement :
+                            aucun CDN, aucun JavaScript, CSP style-src 'self')
 install.sh                  installation / désinstallation
 tests/                      suites de tests
 ```

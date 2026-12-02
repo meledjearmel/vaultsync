@@ -1,0 +1,85 @@
+/*
+ * vaultsync-web : feuille de style servie localement.
+ * Sous-ensemble des utilitaires Tailwind CSS (mêmes noms, mêmes valeurs :
+ * palettes slate, sky, emerald, red, amber), limité aux classes utilisées
+ * par les pages. Aucun appel externe, aucun JavaScript : compatible avec la
+ * politique de sécurité de la page (style-src 'self').
+ */
+
+/* --- base (préflight réduit) --- */
+*,::before,::after{box-sizing:border-box;border:0 solid #e2e8f0}
+html{line-height:1.5;-webkit-text-size-adjust:100%;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+body{margin:0;line-height:inherit}
+h1,h2,h3,p,pre,ul{margin:0}
+ul{list-style:none;padding:0}
+a{color:inherit;text-decoration:inherit}
+table{border-collapse:collapse;text-indent:0;border-color:inherit}
+button,input,select{font-family:inherit;font-size:100%;line-height:inherit;color:inherit;margin:0}
+button{cursor:pointer;background-color:transparent;background-image:none}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+:focus-visible{outline:2px solid #0284c7;outline-offset:2px}
+
+/* --- disposition --- */
+.block{display:block}.inline{display:inline}.inline-flex{display:inline-flex}.flex{display:flex}.grid{display:grid}.hidden{display:none}
+.flex-wrap{flex-wrap:wrap}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}
+.items-center{align-items:center}.items-start{align-items:flex-start}
+.justify-between{justify-content:space-between}.justify-center{justify-content:center}
+.gap-1{gap:.25rem}.gap-2{gap:.5rem}.gap-3{gap:.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}
+.grid-cols-1{grid-template-columns:repeat(1,minmax(0,1fr))}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.space-y-1>*+*{margin-top:.25rem}.space-y-4>*+*{margin-top:1rem}.space-y-6>*+*{margin-top:1.5rem}
+.divide-y>*+*{border-top-width:1px}.divide-slate-100>*+*{border-color:#f1f5f9}
+.w-full{width:100%}.max-w-sm{max-width:24rem}.max-w-6xl{max-width:72rem}.min-h-screen{min-height:100vh}.max-h-96{max-height:24rem}
+.mx-auto{margin-left:auto;margin-right:auto}
+.mt-1{margin-top:.25rem}.mt-2{margin-top:.5rem}.mt-4{margin-top:1rem}.mt-6{margin-top:1.5rem}.mb-1{margin-bottom:.25rem}.mb-2{margin-bottom:.5rem}.mb-4{margin-bottom:1rem}
+.p-4{padding:1rem}.p-6{padding:1.5rem}.px-2{padding-left:.5rem;padding-right:.5rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-4{padding-left:1rem;padding-right:1rem}
+.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}.py-3{padding-top:.75rem;padding-bottom:.75rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}
+.overflow-auto{overflow:auto}.overflow-x-auto{overflow-x:auto}.overflow-hidden{overflow:hidden}
+.whitespace-nowrap{white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.whitespace-normal{white-space:normal}.break-all{word-break:break-all}
+.min-w-48{min-width:12rem}
+
+/* --- typographie --- */
+.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+.text-xs{font-size:.75rem;line-height:1rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-base{font-size:1rem;line-height:1.5rem}
+.text-lg{font-size:1.125rem;line-height:1.75rem}.text-2xl{font-size:1.5rem;line-height:2rem}.text-3xl{font-size:1.875rem;line-height:2.25rem}
+.font-medium{font-weight:500}.font-semibold{font-weight:600}.font-bold{font-weight:700}
+.uppercase{text-transform:uppercase}.tracking-tight{letter-spacing:-.025em}.tracking-wide{letter-spacing:.025em}
+.text-left{text-align:left}.text-center{text-align:center}.antialiased{-webkit-font-smoothing:antialiased}
+.underline{text-decoration-line:underline}
+
+/* --- couleurs --- */
+.text-white{color:#fff}
+.text-slate-300{color:#cbd5e1}.text-slate-400{color:#94a3b8}.text-slate-500{color:#64748b}.text-slate-600{color:#475569}
+.text-slate-700{color:#334155}.text-slate-800{color:#1e293b}.text-slate-900{color:#0f172a}.text-slate-100{color:#f1f5f9}
+.text-sky-700{color:#0369a1}.text-emerald-700{color:#047857}.text-emerald-800{color:#065f46}
+.text-red-700{color:#b91c1c}.text-red-800{color:#991b1b}.text-amber-800{color:#92400e}.text-sky-800{color:#075985}
+.bg-white{background-color:#fff}.bg-slate-50{background-color:#f8fafc}.bg-slate-100{background-color:#f1f5f9}
+.bg-slate-800{background-color:#1e293b}.bg-slate-900{background-color:#0f172a}
+.bg-sky-100{background-color:#e0f2fe}.bg-sky-600{background-color:#0284c7}
+.bg-emerald-50{background-color:#ecfdf5}.bg-emerald-100{background-color:#d1fae5}
+.bg-red-50{background-color:#fef2f2}.bg-red-100{background-color:#fee2e2}.bg-red-600{background-color:#dc2626}
+.bg-amber-50{background-color:#fffbeb}.bg-amber-100{background-color:#fef3c7}
+
+/* --- bordures, ombres --- */
+.border{border-width:1px}.border-slate-300{border-color:#cbd5e1}
+.rounded-md{border-radius:.375rem}.rounded-lg{border-radius:.5rem}.rounded-xl{border-radius:.75rem}.rounded-full{border-radius:9999px}
+.shadow-sm{box-shadow:0 1px 2px 0 rgb(0 0 0 / .05)}.shadow{box-shadow:0 1px 3px 0 rgb(0 0 0 / .1),0 1px 2px -1px rgb(0 0 0 / .1)}
+.ring-1{box-shadow:0 0 0 1px var(--ring-color,#e2e8f0)}.ring-inset{--ring-inset:inset}
+.ring-slate-200{--ring-color:#e2e8f0}.ring-slate-300{--ring-color:#cbd5e1}.ring-emerald-200{--ring-color:#a7f3d0}.ring-red-200{--ring-color:#fecaca}.ring-amber-200{--ring-color:#fde68a}
+.ring-inset.ring-1{box-shadow:inset 0 0 0 1px var(--ring-color,#e2e8f0)}
+.shadow-sm.ring-1{box-shadow:0 0 0 1px var(--ring-color,#e2e8f0),0 1px 2px 0 rgb(0 0 0 / .05)}
+
+/* --- états --- */
+.transition{transition-property:color,background-color,border-color,box-shadow;transition-duration:150ms}
+.hover\:bg-slate-50:hover{background-color:#f8fafc}.hover\:bg-slate-800:hover{background-color:#1e293b}
+.hover\:bg-sky-700:hover{background-color:#0369a1}.hover\:bg-red-700:hover{background-color:#b91c1c}
+.hover\:text-white:hover{color:#fff}.hover\:underline:hover{text-decoration-line:underline}
+.focus\:border-sky-500:focus{border-color:#0ea5e9}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}
+
+/* --- écrans moyens et plus --- */
+@media (min-width:640px){
+	.sm\:inline{display:inline}.sm\:flex{display:flex}
+}
+@media (min-width:768px){
+	.md\:grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}.md\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+	.md\:px-6{padding-left:1.5rem;padding-right:1.5rem}
+}
