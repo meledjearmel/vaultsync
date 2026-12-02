@@ -39,6 +39,8 @@ CUR_JOB=''
 RUN_LOG=''
 LOCK_JOB=''
 LOCK_SLOT=''
+WORK_DIR=''
+DRY_RUN=0
 
 # --- Utilitaires ------------------------------------------------------------
 die() { # code message...
@@ -272,8 +274,8 @@ job_load() {
 	done <<EOF
 $(config_dump "$1")
 EOF
-	# utilisées aux étapes 2 et 4
-	: "$J_exclude" "$J_on_success" "$J_on_failure"
+	# utilisées à l'étape 4
+	: "$J_on_success" "$J_on_failure"
 	return 0
 }
 
@@ -430,6 +432,7 @@ job_validate() { # suppose job_load déjà fait
 	if is_true "$J_gpg" && [ -z "$J_gpg_recipient" ]; then
 		verr "gpg=yes exige gpg_recipient"
 	fi
+	case $J_ssh_key in *[[:space:]]*) verr "ssh_key ne doit pas contenir d'espace" ;; esac
 	for _p in "$J_ssh_key" "$J_secrets_file"; do
 		case $_p in '' | /*) ;; *) verr "chemin non absolu : $_p" ;; esac
 	done
@@ -528,6 +531,8 @@ slot_acquire() {
 }
 
 cleanup() {
+	[ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"
+	WORK_DIR=''
 	lock_release "$LOCK_SLOT"; LOCK_SLOT=''
 	lock_release "$LOCK_JOB"; LOCK_JOB=''
 }
@@ -552,8 +557,250 @@ cron_active() { # job
 		END { exit !f }'
 }
 
+# --- Outils communs aux transferts ------------------------------------------
+# Arborescence gérée sur la destination D (périmètre du job, SPEC §6 et §13) :
+#   D/current/              miroir incrémental
+#   D/history/STAMP/        fichiers remplacés ou supprimés par l'incrémental
+#   D/full/STAMP/           copies complètes (fichiers identiques en liens durs)
+#   D/archives/JOB-STAMP.tar.gz[.gpg][.sha256]
+# STAMP = AAAAMMJJ-HHMMSS en UTC. La rétention ne touche qu'à ces noms.
+
+D8='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+D6='[0-9][0-9][0-9][0-9][0-9][0-9]'
+
+squote() { # protège une valeur pour le shell distant
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+utc_stamp() { date -u '+%Y%m%d-%H%M%S'; }
+
+epoch_to_stamp() { # secondes epoch -> STAMP UTC (calcul pur, sans date -d)
+	awk -v t="$1" 'BEGIN {
+		d = int(t / 86400); s = t - d * 86400; z = d + 719468
+		era = int((z >= 0 ? z : z - 146096) / 146097); doe = z - era * 146097
+		yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+		y = yoe + era * 400; doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+		mp = int((5 * doy + 2) / 153); dd = doy - int((153 * mp + 2) / 5) + 1
+		m = mp < 10 ? mp + 3 : mp - 9; if (m <= 2) y++
+		printf "%04d%02d%02d-%02d%02d%02d\n", y, m, dd, int(s / 3600), int(s % 3600 / 60), s % 60
+	}'
+}
+
+ssh_setup() {
+	SSH_E="${VAULTSYNC_SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=${VAULTSYNC_SSH_TIMEOUT:-20}"
+	[ -n "$J_port" ] && SSH_E="$SSH_E -p $J_port"
+	[ -n "$J_ssh_key" ] && SSH_E="$SSH_E -i $J_ssh_key"
+	RSYNC=${VAULTSYNC_RSYNC:-rsync}
+	REMOTE="$J_user@$J_host"
+	QD=$(squote "$J_destination")
+}
+
+# Classe une erreur : ERR_CODE (code vaultsync) et TRANSIENT (1 = réessayable)
+classify_err() { # code fichier_erreurs
+	TRANSIENT=0
+	if grep -qE 'Permission denied \(|Permission denied, please|Host key verification failed|Authentication failed|Too many authentication failures' "$2" 2>/dev/null; then
+		ERR_CODE=$E_AUTH
+	elif grep -qE 'No space left on device|Disk quota exceeded' "$2" 2>/dev/null; then
+		ERR_CODE=$E_DISK
+	elif grep -qiE 'connection (timed out|refused|reset|closed)|network is unreachable|no route to host|could not resolve hostname|temporary failure|broken pipe|timed out|timeout' "$2" 2>/dev/null; then
+		ERR_CODE=$E_TRANSFER; TRANSIENT=1
+	else
+		ERR_CODE=$E_TRANSFER
+		case $1 in 255 | 10 | 12 | 30 | 35) TRANSIENT=1 ;; esac
+	fi
+}
+
+# remote_sh CMD : exécute CMD sur la destination (stderr dans $WORK_DIR/err)
+remote_sh() {
+	set -f
+	# shellcheck disable=SC2086
+	$SSH_E "$REMOTE" "$1" 2>"$WORK_DIR/err"
+	_rs=$?
+	set +f
+	[ "$_rs" -eq 0 ] || sed 's/^/[ssh] /' "$WORK_DIR/err" >>"$RUN_LOG"
+	return "$_rs"
+}
+
+remote_fail() { # code_ssh contexte -> journalise et retourne le code vaultsync
+	classify_err "$1" "$WORK_DIR/err"
+	log ERROR "$2 (code $1)$(head -n 1 "$WORK_DIR/err" | sed 's/^/ : /')"
+	return "$ERR_CODE"
+}
+
+# rsync_run ARGS... : rsync via ssh, sortie et stats dans le log du run
+rsync_run() {
+	"$RSYNC" -e "$SSH_E" "$@" >"$WORK_DIR/out" 2>"$WORK_DIR/err"
+	_rr=$?
+	cat "$WORK_DIR/out" >>"$RUN_LOG"
+	sed 's/^/[rsync] /' "$WORK_DIR/err" >>"$RUN_LOG"
+	if [ "$DRY_RUN" -eq 1 ]; then
+		grep -v -e '^$' -e '^Number of' -e '^Total' -e '^Literal' -e '^Matched' \
+			-e '^File list' -e '^sent ' -e '^total size' "$WORK_DIR/out"
+	fi
+	_nf=$(sed -n 's/^Number of regular files transferred: //p' "$WORK_DIR/out")
+	_vol=$(sed -n 's/^Total transferred file size: //p' "$WORK_DIR/out")
+	[ -n "$_nf" ] && log INFO "fichiers transférés : $_nf, volume : ${_vol:-?}"
+	case $_rr in
+	0) return 0 ;;
+	24)
+		log WARN "des fichiers ont disparu pendant le transfert (rsync code 24)"
+		return 0
+		;;
+	esac
+	classify_err "$_rr" "$WORK_DIR/err"
+	log ERROR "rsync a échoué (code $_rr)$(tail -n 1 "$WORK_DIR/err" | sed 's/^/ : /')"
+	return "$ERR_CODE"
+}
+
+src_arg() { # dossier -> contenu (slash final), fichier -> tel quel
+	if [ -d "$J_source" ]; then printf '%s/' "$J_source"; else printf '%s' "$J_source"; fi
+}
+
+# --- Modes de copie (SPEC §5) -------------------------------------------------
+mode_incremental() {
+	if [ "$DRY_RUN" -eq 0 ]; then
+		remote_sh "mkdir -p -- $QD/current" || { remote_fail $? "création de $J_destination/current impossible"; return; }
+	fi
+	set -- -a -s --stats -i --exclude-from="$WORK_DIR/excludes" \
+		--backup "--backup-dir=../history/$RUN_STAMP"
+	is_true "$J_delete" && set -- "$@" --delete
+	[ "$DRY_RUN" -eq 1 ] && set -- "$@" -n
+	rsync_run "$@" "$(src_arg)" "$REMOTE:$J_destination/current/"
+}
+
+mode_full() {
+	_prev=''
+	if [ "$DRY_RUN" -eq 0 ]; then
+		remote_sh "mkdir -p -- $QD/full" || { remote_fail $? "création de $J_destination/full impossible"; return; }
+		_prev=$(remote_sh "ls -1 -- $QD/full" | grep -x -- "$D8-$D6" | sort | tail -n 1)
+	fi
+	set -- -a -s --stats -i --exclude-from="$WORK_DIR/excludes"
+	[ -n "$_prev" ] && set -- "$@" "--link-dest=../$_prev"
+	if [ "$DRY_RUN" -eq 1 ]; then
+		set -- "$@" -n
+		rsync_run "$@" "$(src_arg)" "$REMOTE:$J_destination/full/$RUN_STAMP/"
+		return
+	fi
+	# copie dans STAMP.partial puis renommage : pas de copie incomplète visible
+	rsync_run "$@" "$(src_arg)" "$REMOTE:$J_destination/full/$RUN_STAMP.partial/" || return
+	remote_sh "mv -- $QD/full/$RUN_STAMP.partial $QD/full/$RUN_STAMP" ||
+		{ remote_fail $? "finalisation de la copie complète impossible"; return; }
+	log INFO "copie complète : $J_destination/full/$RUN_STAMP${_prev:+ (liens durs vers $_prev)}"
+}
+
+mode_archive() {
+	_an=$J_name-$RUN_STAMP.tar.gz
+	is_true "$J_gpg" && _an=$_an.gpg
+	if [ "$DRY_RUN" -eq 1 ]; then
+		_kb=$(du -sk -- "$J_source" 2>/dev/null | cut -f1)
+		printf 'archive : créerait %s/archives/%s (source : %s Ko avant compression)\n' \
+			"$J_destination" "$_an" "${_kb:-?}"
+		log INFO "dry-run archive : $_an (${_kb:-?} Ko avant compression)"
+		return 0
+	fi
+	_tgz=$WORK_DIR/$J_name-$RUN_STAMP.tar.gz
+	_parent=$(dirname -- "$J_source")
+	_base=$(basename -- "$J_source")
+	if ! tar -C "$_parent" -X "$WORK_DIR/excludes" -czf "$_tgz" -- "$_base" 2>"$WORK_DIR/err"; then
+		sed 's/^/[tar] /' "$WORK_DIR/err" >>"$RUN_LOG"
+		log ERROR "création de l'archive impossible$(tail -n 1 "$WORK_DIR/err" | sed 's/^/ : /')"
+		return "$E_TRANSFER"
+	fi
+	if is_true "$J_gpg"; then
+		if ! gpg --batch --yes --trust-model always -r "$J_gpg_recipient" \
+			-o "$_tgz.gpg" -e "$_tgz" 2>"$WORK_DIR/err"; then
+			sed 's/^/[gpg] /' "$WORK_DIR/err" >>"$RUN_LOG"
+			log ERROR "chiffrement gpg impossible (destinataire $J_gpg_recipient)"
+			return "$E_PRECHECK"
+		fi
+		rm -f "$_tgz"
+	fi
+	_file=$WORK_DIR/$_an
+	_lsz=$(wc -c <"$_file" | tr -d ' ')
+	log INFO "archive créée : $_an ($_lsz octets)"
+	set -- "$_file"
+	if command -v sha256sum >/dev/null 2>&1; then
+		(cd "$WORK_DIR" && sha256sum -- "$_an" >"$_an.sha256")
+	elif command -v shasum >/dev/null 2>&1; then
+		(cd "$WORK_DIR" && shasum -a 256 -- "$_an" >"$_an.sha256")
+	fi
+	[ -s "$_file.sha256" ] && set -- "$@" "$_file.sha256"
+
+	remote_sh "mkdir -p -- $QD/archives" || { remote_fail $? "création de $J_destination/archives impossible"; return; }
+	rsync_run -s --stats "$@" "$REMOTE:$J_destination/archives/" || return
+
+	# contrôle d'intégrité : checksum distant si possible, sinon taille
+	if [ -s "$_file.sha256" ]; then
+		remote_sh "cd -- $QD/archives && command -v sha256sum >/dev/null 2>&1 || exit 99; sha256sum -c -- $(squote "$_an.sha256")" >/dev/null
+		_vr=$?
+		if [ "$_vr" -eq 0 ]; then
+			log INFO "intégrité vérifiée (sha256)"
+			return 0
+		fi
+		if [ "$_vr" -ne 99 ]; then
+			log ERROR "contrôle sha256 distant en échec (code $_vr)"
+			TRANSIENT=1
+			return "$E_TRANSFER"
+		fi
+	fi
+	_rsz=$(remote_sh "wc -c < $QD/archives/$(squote "$_an")" | tr -d ' ')
+	if [ "$_rsz" != "$_lsz" ]; then
+		log ERROR "taille distante ($_rsz) différente de la taille locale ($_lsz)"
+		TRANSIENT=1
+		return "$E_TRANSFER"
+	fi
+	log INFO "intégrité vérifiée (taille)"
+}
+
+# --- Rétention (SPEC §6) ------------------------------------------------------
+retention_apply() {
+	if [ "$J_retention_days" -eq 0 ]; then
+		log INFO "rétention : désactivée (retention_days=0)"
+		return 0
+	fi
+	_cut=$(epoch_to_stamp $(($(now_epoch) - J_retention_days * 86400)))
+	_list=$(remote_sh "cd -- $QD 2>/dev/null || exit 0
+for d in history full archives; do [ -d \"\$d\" ] && ls -1A -- \"\$d\" | sed \"s|^|\$d/|\"; done
+exit 0") || { remote_fail $? "rétention : lecture de la destination impossible"; return; }
+	# Sélection stricte : seuls les noms créés par vaultsync ; on garde toujours
+	# la copie complète et l'archive les plus récentes.
+	_victims=$(printf '%s\n' "$_list" | awk -v cut="$_cut" -v job="$J_name" -v cur="$RUN_STAMP" \
+		-v d8="$D8" -v d6="$D6" '
+	BEGIN { st = "^" d8 "-" d6 "$"; pa = "^" d8 "-" d6 "\\.partial$"
+		ar = "^" d8 "-" d6 "\\.tar\\.gz(\\.gpg)?(\\.sha256)?$" }
+	{
+		i = index($0, "/"); if (!i) next
+		dir = substr($0, 1, i - 1); n = substr($0, i + 1)
+		if (dir == "history" && n ~ st) { if (n < cut) print $0 }
+		else if (dir == "full" && n ~ st) { full[++nf] = n; if (n > nfull) nfull = n }
+		else if (dir == "full" && n ~ pa) { if (substr(n, 1, 15) != cur) print $0 }
+		else if (dir == "archives" && index(n, job "-") == 1) {
+			r = substr(n, length(job) + 2)
+			if (r ~ ar) { s = substr(r, 1, 15); arc[$0] = s; if (s > narc) narc = s }
+		}
+	}
+	END {
+		for (k = 1; k <= nf; k++) if (full[k] < cut && full[k] != nfull) print "full/" full[k]
+		for (k in arc) if (arc[k] < cut && arc[k] != narc) print k
+	}' | sort)
+	if [ -z "$_victims" ]; then
+		log INFO "rétention : rien à supprimer (limite $J_retention_days jours, avant $_cut UTC)"
+		return 0
+	fi
+	if [ "$DRY_RUN" -eq 1 ]; then
+		printf '%s\n' "$_victims" | sed "s|^|rétention : supprimerait $J_destination/|"
+		log INFO "dry-run rétention : $(printf '%s\n' "$_victims" | wc -l | tr -d ' ') élément(s) à supprimer"
+		return 0
+	fi
+	_rmargs=''
+	for _v in $_victims; do
+		_rmargs="$_rmargs $(squote "$_v")"
+		log INFO "rétention : suppression de $J_destination/$_v"
+	done
+	remote_sh "cd -- $QD && rm -rf --$_rmargs" || { remote_fail $? "rétention : suppression impossible"; return; }
+}
+
 # --- Exécution d'un job (SPEC §17) ------------------------------------------
-# Corps du transfert : complété à l'étape 2 (protocoles et modes).
 job_execute() {
 	_dow=$(date '+%u')
 	_modes=$(modes_for_day "$J_mode" "$_dow" | tr '\n' ' ')
@@ -562,8 +809,44 @@ job_execute() {
 		return "$E_OK"
 	fi
 	log INFO "mode(s) du jour : $_modes"
-	log WARN "transfert pas encore implémenté (étape 2) : aucune donnée copiée"
-	return "$E_OK"
+
+	case $J_protocol in
+	ssh) ;;
+	*)
+		log ERROR "protocole $J_protocol : disponible à l'étape 5"
+		return "$E_NOTIMPL"
+		;;
+	esac
+	ssh_setup
+	for _dep in "$RSYNC" "${VAULTSYNC_SSH:-ssh}" tar gzip; do
+		command -v "$_dep" >/dev/null 2>&1 || { log ERROR "dépendance manquante : $_dep (voir '$PROG deps')"; return "$E_DEPS"; }
+	done
+	if is_true "$J_gpg" && ! command -v gpg >/dev/null 2>&1; then
+		log ERROR "dépendance manquante : gpg"
+		return "$E_DEPS"
+	fi
+	if [ ! -e "$J_source" ] || [ ! -r "$J_source" ]; then
+		log ERROR "source absente ou illisible : $J_source"
+		return "$E_PRECHECK"
+	fi
+
+	WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync.XXXXXX") || { log ERROR "mktemp impossible"; return "$E_GENERIC"; }
+	printf '%s\n' "$J_exclude" | tr ',' '\n' | sed -e 's/^[ \t]*//' -e 's/[ \t]*$//' -e '/^$/d' >"$WORK_DIR/excludes"
+	RUN_STAMP=$(utc_stamp)
+	TRANSIENT=0
+
+	for _m in incremental full archive; do
+		case " $_modes " in *" $_m "*) ;; *) continue ;; esac
+		log INFO "mode $_m : début"
+		"mode_$_m"
+		_mrc=$?
+		if [ "$_mrc" -ne 0 ]; then
+			log ERROR "mode $_m : échec (code $_mrc)"
+			return "$_mrc"
+		fi
+		log INFO "mode $_m : terminé"
+	done
+	retention_apply
 }
 
 # run_job JOB DRY(0|1)
@@ -735,6 +1018,7 @@ main() {
 }
 
 # Variables utilisées par les étapes suivantes (retirer au fil de l'implémentation)
-: "$ASSUME_YES" "$E_PRECHECK" "$E_TRANSFER" "$E_AUTH" "$E_DISK" "$E_DEPS" "$E_TIMEOUT"
+: "$ASSUME_YES" "$E_TIMEOUT" "${TRANSIENT:-}"
 
-main "$@"
+# VAULTSYNC_LIB=1 : charge les fonctions sans exécuter (tests unitaires)
+[ "${VAULTSYNC_LIB:-0}" = 1 ] || main "$@"

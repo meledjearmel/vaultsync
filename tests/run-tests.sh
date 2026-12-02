@@ -13,6 +13,9 @@ export VAULTSYNC_CONFIG="$TMP/vaultsync.conf"
 export VAULTSYNC_LOG_DIR="$TMP/log"
 export VAULTSYNC_STATE_DIR="$TMP/state"
 export VAULTSYNC_POLL=1
+export VAULTSYNC_SSH="$ROOT/tests/fake-ssh"
+mkdir -p "$TMP/src" "$TMP/remote"
+echo data >"$TMP/src/f.txt"
 
 PASS=0
 FAIL=0
@@ -59,18 +62,18 @@ queue_timeout=2
 protocol=ssh
 host=backup.lan
 user=bk
-source=$TMP
-destination=/srv/bk/web
+source=$TMP/src
+destination=$TMP/remote/web
 mode=incremental@mon-sat,archive@sun
 schedule=daily 02:30
 
 [off]
 enabled=no
-protocol=sftp
+protocol=ssh
 host=10.0.0.2
 user=bk
-source=/var
-destination=bk/off
+source=$TMP/src
+destination=$TMP/remote/off
 schedule=weekly sun 03:05
 EOF
 }
@@ -178,8 +181,8 @@ log_keep=2
 protocol=ssh
 host=h
 user=u
-source=$TMP
-destination=d
+source=$TMP/src
+destination=$TMP/remote/d
 EOF
 i=0
 while [ $i -lt 15 ]; do vs -q run web >/dev/null 2>&1; i=$((i + 1)); done

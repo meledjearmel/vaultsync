@@ -1,0 +1,179 @@
+#!/bin/sh
+# Tests des transferts SSH/rsync (étape 2), avec un faux ssh local.
+# Nécessite rsync, tar, gpg : à lancer via tests/docker-test.sh.
+# shellcheck disable=SC2016 # sh -c '...' "$1" : expansion voulue côté sous-shell
+set -u
+
+SHELL_UNDER_TEST=${1:-sh}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT=$ROOT/vaultsync.sh
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+export VAULTSYNC_CONFIG="$TMP/vaultsync.conf"
+export VAULTSYNC_LOG_DIR="$TMP/log"
+export VAULTSYNC_STATE_DIR="$TMP/state"
+export VAULTSYNC_SSH="$ROOT/tests/fake-ssh"
+export GNUPGHOME="$TMP/gnupg"
+
+SRC=$TMP/src
+DST=$TMP/remote/web
+PASS=0
+FAIL=0
+
+vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+
+ok() { # description commande...
+	_d=$1; shift
+	if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s\n' "$_d"; fi
+}
+
+code() { # description code_attendu commande...
+	_d=$1; _w=$2; shift 2
+	"$@" >"$TMP/out" 2>&1
+	_g=$?
+	if [ "$_g" -eq "$_w" ]; then PASS=$((PASS + 1)); else
+		FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s (attendu %s, obtenu %s)\n' "$_d" "$_w" "$_g"
+		sed 's/^/    | /' "$TMP/out"
+	fi
+}
+
+conf() { # mode [options supplémentaires...]
+	_m=$1; shift
+	{
+		printf '[web]\nprotocol=ssh\nhost=backup.lan\nuser=bk\n'
+		printf 'source=%s\ndestination=%s\nmode=%s\n' "$SRC" "$DST" "$_m"
+		for _o in "$@"; do printf '%s\n' "$_o"; done
+	} >"$VAULTSYNC_CONFIG"
+	chmod 600 "$VAULTSYNC_CONFIG"
+}
+
+reset() {
+	rm -rf "$SRC" "$TMP/remote"
+	mkdir -p "$SRC/sub" "$TMP/remote"
+	echo v1 >"$SRC/a.txt"
+	echo b >"$SRC/sub/b.txt"
+	echo tmp >"$SRC/x.tmp"
+}
+
+# --- epoch_to_stamp contre date -u ---
+for t in 0 951782400 1700000000 4102444799; do
+	got=$(VAULTSYNC_LIB=1 "$SHELL_UNDER_TEST" -c ". '$SCRIPT'; epoch_to_stamp $t")
+	ok "epoch_to_stamp $t" test "$got" = "$(date -u -d "@$t" '+%Y%m%d-%H%M%S')"
+done
+
+# --- incrémental ---
+reset
+conf incremental 'exclude=*.tmp, cache/'
+code 'dry-run incrémental' 0 vs dry-run web
+ok 'dry-run : rien copié' test ! -e "$DST"
+ok 'dry-run : affiche a.txt' grep -q 'a.txt' "$TMP/out"
+code 'run incrémental' 0 vs run web
+ok 'a.txt copié' test "$(cat "$DST/current/a.txt")" = v1
+ok 'sous-dossier copié' test -f "$DST/current/sub/b.txt"
+ok 'exclusion *.tmp' test ! -e "$DST/current/x.tmp"
+ok 'stats journalisées' grep -q 'fichiers transférés' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+sleep 1
+echo v2 >"$SRC/a.txt"
+rm "$SRC/sub/b.txt"
+code 'run incrémental 2' 0 vs run web
+ok 'a.txt mis à jour' test "$(cat "$DST/current/a.txt")" = v2
+ok 'ancienne version dans history' grep -qx v1 "$DST"/history/*/a.txt
+ok 'delete=no : b.txt conservé' test -f "$DST/current/sub/b.txt"
+
+conf incremental 'delete=yes'
+sleep 1
+code 'dry-run delete' 0 vs dry-run web
+ok 'dry-run delete annonce la suppression' grep -q 'deleting.*b.txt' "$TMP/out"
+ok 'dry-run delete ne supprime rien' test -f "$DST/current/sub/b.txt"
+code 'run delete=yes' 0 vs run web
+ok 'delete=yes : b.txt retiré' test ! -e "$DST/current/sub/b.txt"
+ok 'b.txt sauvegardé dans history' test -n "$(find "$DST/history" -name b.txt)"
+
+# --- full ---
+reset
+conf full
+code 'run full 1' 0 vs run web
+sleep 1
+code 'run full 2' 0 vs run web
+ok 'deux copies complètes' test "$(find "$DST/full" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2
+ok 'aucun .partial restant' test -z "$(find "$DST/full" -name '*.partial')"
+set -- "$DST"/full/*/a.txt
+ok 'liens durs entre copies' test "$(stat -c %i "$1")" = "$(stat -c %i "$2")"
+
+# --- archive ---
+reset
+conf archive 'exclude=*.tmp'
+code 'dry-run archive' 0 vs dry-run web
+ok 'dry-run archive : rien créé' test ! -e "$DST"
+code 'run archive' 0 vs run web
+set -- "$DST"/archives/web-*.tar.gz
+ok 'archive créée' test -f "$1"
+ok 'checksum envoyé' test -f "$1.sha256"
+ok 'archive lisible et contient a.txt' sh -c 'tar -tzf "$1" | grep -q "src/a.txt"' _ "$1"
+ok 'exclusion dans l archive' sh -c '! tar -tzf "$1" | grep -q "x.tmp"' _ "$1"
+ok 'intégrité vérifiée' grep -q 'intégrité vérifiée (sha256)' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+
+# --- archive chiffrée ---
+mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+gpg --batch --passphrase '' --quick-gen-key test@vaultsync.invalid default default never >/dev/null 2>&1
+reset
+conf archive 'gpg=yes' 'gpg_recipient=test@vaultsync.invalid'
+code 'run archive gpg' 0 vs run web
+set -- "$DST"/archives/web-*.tar.gz.gpg
+ok 'archive chiffrée créée' test -f "$1"
+ok 'archive déchiffrable' sh -c 'gpg --batch -d "$1" 2>/dev/null | tar -tz | grep -q a.txt' _ "$1"
+ok 'pas d archive en clair' test -z "$(find "$DST/archives" -name '*.tar.gz')"
+
+# --- modes combinés ---
+reset
+conf 'incremental,archive'
+code 'run incrémental+archive' 0 vs run web
+ok 'combiné : current' test -f "$DST/current/a.txt"
+ok 'combiné : archive' test -n "$(find "$DST/archives" -name 'web-*.tar.gz')"
+
+# --- rétention ---
+reset
+conf incremental 'retention_days=7'
+code 'run avant rétention' 0 vs run web
+mkdir -p "$DST/history/20200101-000000" "$DST/full/20200101-000000" "$DST/full/20200102-000000" \
+	"$DST/full/20200103-000000.partial" "$DST/archives"
+for f in web-20200101-000000.tar.gz web-20200101-000000.tar.gz.sha256 web-20200105-000000.tar.gz \
+	web2-20200101-000000.tar.gz notes.txt; do
+	: >"$DST/archives/$f"
+done
+: >"$DST/foreign.txt"
+code 'dry-run rétention' 0 vs dry-run web
+ok 'dry-run annonce history' grep -q 'supprimerait.*history/20200101-000000' "$TMP/out"
+ok 'dry-run ne supprime rien' test -d "$DST/history/20200101-000000"
+code 'run rétention' 0 vs run web
+ok 'vieil history supprimé' test ! -e "$DST/history/20200101-000000"
+ok 'vieille copie complète supprimée' test ! -e "$DST/full/20200101-000000"
+ok 'copie complète la plus récente gardée' test -d "$DST/full/20200102-000000"
+ok '.partial orphelin supprimé' test ! -e "$DST/full/20200103-000000.partial"
+ok 'vieille archive supprimée' test ! -e "$DST/archives/web-20200101-000000.tar.gz"
+ok 'son checksum aussi' test ! -e "$DST/archives/web-20200101-000000.tar.gz.sha256"
+ok 'archive la plus récente gardée' test -e "$DST/archives/web-20200105-000000.tar.gz"
+ok 'archive d un autre job intacte' test -e "$DST/archives/web2-20200101-000000.tar.gz"
+ok 'fichier étranger intact' test -e "$DST/archives/notes.txt"
+ok 'fichier hors périmètre intact' test -e "$DST/foreign.txt"
+ok 'current intact' test -f "$DST/current/a.txt"
+
+# --- erreurs ---
+reset
+conf incremental
+code 'connexion refusée -> 9' 9 env FAKESSH_ERR='ssh: connect to host backup.lan port 22: Connection refused' \
+	"$SHELL_UNDER_TEST" "$SCRIPT" run web
+code 'authentification refusée -> 10' 10 env FAKESSH_ERR='bk@backup.lan: Permission denied (publickey).' \
+	"$SHELL_UNDER_TEST" "$SCRIPT" run web
+ok 'statut failure enregistré' grep -q 'last_status=failure' "$VAULTSYNC_STATE_DIR/status/web"
+conf incremental
+sed -i "s|^source=.*|source=$TMP/absent|" "$VAULTSYNC_CONFIG"
+code 'source absente -> 8' 8 vs run web
+conf incremental
+sed -i 's/^protocol=ssh/protocol=smb/' "$VAULTSYNC_CONFIG"
+code 'protocole non encore disponible -> 20' 20 vs run web
+ok 'aucun répertoire temporaire laissé' test -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'vaultsync.*' -user "$(id -u)" 2>/dev/null)"
+
+printf '%s (transferts) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

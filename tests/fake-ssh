@@ -1,0 +1,16 @@
+#!/bin/sh
+# Faux ssh pour les tests : ignore les options et l'hôte, exécute la commande
+# localement. FAKESSH_ERR=message simule un échec (code 255).
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o | -p | -i | -l) shift 2 ;;
+	-*) shift ;;
+	*) break ;;
+	esac
+done
+shift # hôte
+if [ -n "${FAKESSH_ERR:-}" ]; then
+	printf '%s\n' "$FAKESSH_ERR" >&2
+	exit 255
+fi
+exec sh -c "$*"
