@@ -6,7 +6,7 @@ set -u
 
 SHELL_UNDER_TEST=${1:-sh}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPT=$ROOT/vaultsync.sh
+SCRIPT=$ROOT/bin/vaultsync
 TMP=$(mktemp -d)
 crontab -l >"$TMP/saved" 2>/dev/null || : >"$TMP/saved"
 restore() {

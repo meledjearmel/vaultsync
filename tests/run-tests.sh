@@ -1,11 +1,12 @@
 #!/bin/sh
-# Tests de vaultsync.sh. Usage : tests/run-tests.sh [shell]   (défaut : sh)
+# Tests de vaultsync. Usage : tests/run-tests.sh [shell]   (défaut : sh)
 # Exemple : tests/run-tests.sh dash ; tests/run-tests.sh bash
+# shellcheck disable=SC2016 # sh -c '...' : expansion voulue côté sous-shell
 set -u
 
 SHELL_UNDER_TEST=${1:-sh}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPT=$ROOT/vaultsync.sh
+SCRIPT=$ROOT/bin/vaultsync
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -188,6 +189,30 @@ i=0
 while [ $i -lt 15 ]; do vs -q run web >/dev/null 2>&1; i=$((i + 1)); done
 assert 'rotation : .1 créé' test -f "$VAULTSYNC_LOG_DIR/vaultsync.log.1"
 assert 'rotation : log_keep=2 respecté' test ! -f "$VAULTSYNC_LOG_DIR/vaultsync.log.3"
+
+# --- install.sh : copie installée utilisable hors du dépôt ---
+P=$TMP/prefix
+check 'install.sh' 0 "$SHELL_UNDER_TEST" "$ROOT/install.sh" --prefix "$P"
+assert 'binaire installé' test -x "$P/bin/vaultsync"
+assert 'modules installés' test -f "$P/lib/vaultsync/engines/rsync.sh"
+assert 'serveur web installé' test -f "$P/share/vaultsync/web/server.py"
+assert 'exemple installé' test -f "$P/share/vaultsync/vaultsync.conf.example"
+check 'version depuis la copie installée' 0 "$SHELL_UNDER_TEST" "$P/bin/vaultsync" -V
+contains 'version affichée' '^vaultsync '
+valid_conf
+check 'dry-run depuis la copie installée' 0 "$SHELL_UNDER_TEST" "$P/bin/vaultsync" dry-run web
+mkdir -p "$TMP/lnk"
+ln -s "$P/bin/vaultsync" "$TMP/lnk/vaultsync"
+check 'lancé via un lien symbolique' 0 "$TMP/lnk/vaultsync" -V
+check 'lancé via le PATH' 0 env PATH="$TMP/lnk:$PATH" vaultsync -V
+check 'modules absents -> 12' 12 env VAULTSYNC_LIBDIR="$TMP/nulle-part" "$SHELL_UNDER_TEST" "$P/bin/vaultsync" -V
+contains 'message clair' 'modules introuvables'
+check 'réinstallation' 0 "$SHELL_UNDER_TEST" "$ROOT/install.sh" --prefix "$P"
+assert 'pas de dossier temporaire laissé' sh -c '! ls -d "$1"/lib/vaultsync.* "$1"/share/vaultsync.* 2>/dev/null | grep -q .' _ "$P"
+check 'désinstallation' 0 "$SHELL_UNDER_TEST" "$ROOT/install.sh" --prefix "$P" --uninstall
+assert 'fichiers retirés' test ! -e "$P/bin/vaultsync" -a ! -e "$P/lib/vaultsync" -a ! -e "$P/share/vaultsync"
+assert 'configuration conservée' test -f "$VAULTSYNC_CONFIG"
+check 'préfixe relatif refusé' 2 "$SHELL_UNDER_TEST" "$ROOT/install.sh" --prefix rel
 
 printf '%s : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

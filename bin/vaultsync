@@ -1,0 +1,163 @@
+#!/bin/sh
+# vaultsync - sauvegardes planifiées vers un serveur distant (mode push).
+# POSIX sh strict (dash, bash, zsh en mode sh). Cahier des charges : SPEC.md.
+#
+# Point d'entrée : trouve les modules (lib/vaultsync) puis lance la commande.
+# Disposition attendue, en développement comme une fois installé :
+#   PREFIX/bin/vaultsync
+#   PREFIX/lib/vaultsync/*.sh
+#   PREFIX/share/vaultsync/web/server.py
+# VAULTSYNC_LIBDIR et VAULTSYNC_SHAREDIR permettent de forcer ces dossiers.
+
+set -u
+umask 077
+
+# Suit les liens symboliques (ex. /usr/bin/vaultsync -> /opt/vaultsync/bin/vaultsync)
+vs_resolve_prefix() {
+	_rp=$1
+	while [ -L "$_rp" ]; do
+		_rl=$(ls -l -- "$_rp")
+		_rl=${_rl#* -> }
+		case $_rl in /*) _rp=$_rl ;; *) _rp=$(dirname -- "$_rp")/$_rl ;; esac
+	done
+	(cd "$(dirname -- "$_rp")/.." 2>/dev/null && pwd)
+}
+
+case $0 in
+*/*) VS_PREFIX=$(vs_resolve_prefix "$0") ;;
+*) VS_PREFIX=$(vs_resolve_prefix "$(command -v "$0" 2>/dev/null || :)") ;;
+esac
+LIB_DIR=${VAULTSYNC_LIBDIR:-$VS_PREFIX/lib/vaultsync}
+SHARE_DIR=${VAULTSYNC_SHAREDIR:-$VS_PREFIX/share/vaultsync}
+if [ ! -f "$LIB_DIR/core.sh" ]; then
+	printf 'vaultsync : modules introuvables dans %s (VAULTSYNC_LIBDIR)\n' "$LIB_DIR" >&2
+	exit 12
+fi
+
+# Ordre de chargement : core d'abord, le reste ne fait que définir des fonctions.
+# shellcheck source=lib/vaultsync/core.sh
+. "$LIB_DIR/core.sh"
+# shellcheck source=lib/vaultsync/config.sh
+. "$LIB_DIR/config.sh"
+# shellcheck source=lib/vaultsync/schedule.sh
+. "$LIB_DIR/schedule.sh"
+# shellcheck source=lib/vaultsync/lock.sh
+. "$LIB_DIR/lock.sh"
+# shellcheck source=lib/vaultsync/cron.sh
+. "$LIB_DIR/cron.sh"
+# shellcheck source=lib/vaultsync/engines/common.sh
+. "$LIB_DIR/engines/common.sh"
+# shellcheck source=lib/vaultsync/engines/rsync.sh
+. "$LIB_DIR/engines/rsync.sh"
+# shellcheck source=lib/vaultsync/engines/lftp.sh
+. "$LIB_DIR/engines/lftp.sh"
+# shellcheck source=lib/vaultsync/engines/smbclient.sh
+. "$LIB_DIR/engines/smbclient.sh"
+# shellcheck source=lib/vaultsync/archive.sh
+. "$LIB_DIR/archive.sh"
+# shellcheck source=lib/vaultsync/retention.sh
+. "$LIB_DIR/retention.sh"
+# shellcheck source=lib/vaultsync/run.sh
+. "$LIB_DIR/run.sh"
+# shellcheck source=lib/vaultsync/commands.sh
+. "$LIB_DIR/commands.sh"
+# shellcheck source=lib/vaultsync/deps.sh
+. "$LIB_DIR/deps.sh"
+# shellcheck source=lib/vaultsync/setup.sh
+. "$LIB_DIR/setup.sh"
+# shellcheck source=lib/vaultsync/web.sh
+. "$LIB_DIR/web.sh"
+
+usage() {
+	cat <<EOF
+Usage : $PROG [options] <commande> [arguments]
+
+Commandes :
+  setup                 assistant interactif (création / modification d'un job)
+  keygen <job>          génère une clé SSH, la déploie (ssh-copy-id) et l'enregistre
+  install [-f] [job]    dry-run puis installe la tâche cron du job (ou de tous
+                        les jobs actifs) ; -f installe même si le dry-run échoue
+  uninstall [job]       retire les lignes cron marquées par $PROG
+  run <job>             exécute un job (appelé par cron)
+  dry-run <job>         simule un job sans rien copier ni supprimer
+  list [--porcelain]    liste les jobs (--porcelain : format machine)
+  status [job]          liste les jobs ou détaille un job
+  check                 valide la configuration
+  test-hook <job> [success|failure]
+                        exécute le hook du job avec des variables de test
+  deps [--check]        vérifie (et installe après confirmation) les dépendances
+  web start|stop|status page web de consultation et de pilotage (python3)
+  web enable|disable    démarre (ou non) la page web au démarrage du serveur
+  web passwd [user]     crée ou change un compte de la page web
+  web static            génère la page HTML statique (repli sans python3)
+  enable|disable <job>  active ou désactive un job
+  show <job>            affiche les paramètres du job (secrets masqués)
+
+Options :
+  -c FICHIER   fichier de configuration (défaut : $CONFIG_FILE)
+  -v           verbeux        -q   silencieux
+  -y           répondre oui aux confirmations
+  -h           aide           -V   version
+
+Codes de retour :
+  0 succès, 1 erreur, 2 usage, 3 config, 4 job inconnu, 5 job désactivé,
+  6 déjà en cours, 7 attente verrou global dépassée, 8 pré-contrôle,
+  9 transfert, 10 authentification, 11 espace disque, 12 dépendance,
+  13 job_timeout, 20 non disponible
+EOF
+}
+
+main() {
+	init_paths
+	while [ $# -gt 0 ]; do
+		case $1 in
+		-c) [ $# -ge 2 ] || die "$E_USAGE" "-c exige un fichier"; CONFIG_FILE=$2; shift 2 ;;
+		-v) VERBOSE=$((VERBOSE + 1)); shift ;;
+		-q) QUIET=1; shift ;;
+		-y) ASSUME_YES=1; shift ;;
+		-h | --help) usage; exit 0 ;;
+		-V | --version) printf '%s %s\n' "$PROG" "$VERSION"; exit 0 ;;
+		--) shift; break ;;
+		-*) die "$E_USAGE" "option inconnue : $1" ;;
+		*) break ;;
+		esac
+	done
+	global_load 2>/dev/null || :
+	[ $# -gt 0 ] || { usage >&2; exit "$E_USAGE"; }
+	_cmd=$1; shift
+	case $_cmd in
+	run | dry-run)
+		[ $# -eq 1 ] || die "$E_USAGE" "usage : $PROG $_cmd <job>"
+		valid_name "$1" || die "$E_USAGE" "nom de job invalide : $1"
+		if [ "$_cmd" = run ]; then run_job "$1" 0; else run_job "$1" 1; fi
+		;;
+	list) [ $# -le 1 ] || die "$E_USAGE" "usage : $PROG list [--porcelain]"; cmd_list "$@" ;;
+	status)
+		[ $# -le 1 ] || die "$E_USAGE" "usage : $PROG status [job]"
+		cmd_status "$@"
+		;;
+	check) cmd_check ;;
+	test-hook) cmd_test_hook "$@" ;;
+	setup) cmd_setup "$@" ;;
+	keygen) cmd_keygen "$@" ;;
+	install) cmd_install "$@" ;;
+	uninstall) cmd_uninstall "$@" ;;
+	deps) cmd_deps "$@" ;;
+	web) cmd_web "$@" ;;
+	enable | disable)
+		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"
+		if [ "$_cmd" = enable ]; then cmd_enable "$1" yes; else cmd_enable "$1" no; fi
+		;;
+	show)
+		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG show <job>"
+		cmd_show "$1"
+		;;
+	help) usage ;;
+	*) die "$E_USAGE" "commande inconnue : $_cmd (voir $PROG -h)" ;;
+	esac
+}
+
+
+
+# VAULTSYNC_LIB=1 : charge les fonctions sans exécuter (tests unitaires)
+[ "${VAULTSYNC_LIB:-0}" = 1 ] || main "$@"

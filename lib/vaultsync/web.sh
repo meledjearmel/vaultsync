@@ -1,0 +1,233 @@
+# shellcheck shell=sh
+# vaultsync : page web : serveur, comptes, page statique, démarrage au boot
+# Chargé par bin/vaultsync ; ne pas exécuter directement.
+
+# --- Page web (SPEC §12) ---------------------------------------------------------------
+# web start|stop|status : serveur python3 (http.server) authentifié, écoute
+#   sur web_bind:web_port (jamais toutes les interfaces).
+# web passwd [user]     : crée ou change un compte (PBKDF2-SHA256, fichier 600).
+# web static            : page HTML statique (repli sans python3), fichier 600,
+#   non servie sur le réseau (elle ne peut pas porter d'authentification).
+
+PYTHON=${VAULTSYNC_PYTHON:-python3}
+has_python() { command -v "$PYTHON" >/dev/null 2>&1; }
+
+web_paths() {
+	WEB_DIR=$STATE_DIR/web
+	WEB_PID=$WEB_DIR/server.pid
+	WEB_PY=$WEB_DIR/server.py
+	WEB_STATIC=$WEB_DIR/index.html
+	WEB_PASSWD=${VAULTSYNC_WEB_PASSWD:-$(dirname -- "$CONFIG_FILE")/web.passwd}
+}
+
+html_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+
+web_static() {
+	web_paths
+	mkdir -p "$WEB_DIR"
+	_tmp=$WEB_STATIC.tmp.$$
+	{
+		printf '<!DOCTYPE html>\n<html lang="fr"><head><meta charset="utf-8"><title>%s</title>\n' "$PROG"
+		printf '<style>body{font-family:sans-serif;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}.failure{color:#b00}.success{color:#070}pre{background:#f4f4f4;padding:8px;overflow:auto}</style>\n'
+		printf '</head><body><h1>%s : état des jobs</h1>\n<p>Page statique générée le %s (python3 absent : pas de pilotage).</p>\n' "$PROG" "$(now_iso)"
+		printf '<table><tr><th>Job</th><th>Actif</th><th>Protocole</th><th>Planification</th><th>Dernière exécution</th><th>Résultat</th><th>Code</th><th>Cron</th><th>En cours</th></tr>\n'
+		cmd_list --porcelain 2>/dev/null | html_escape | awk -F '\t' '{
+			printf "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=\"%s\">%s</td><td>%s</td><td>%s</td><td>%s</td></tr>\n",
+				$1, $2, $3, $4, $5, $6, $6, $7, $8, $9 }'
+		printf '</table>\n'
+		cmd_list --porcelain 2>/dev/null | while IFS='	' read -r _j _ _ _ _ _ _ _ _ _lg _; do
+			[ -f "$_lg" ] || continue
+			printf '<h2>%s : fin du dernier log</h2>\n<pre>' "$(printf '%s' "$_j" | html_escape)"
+			tail -n 30 "$_lg" | html_escape
+			printf '</pre>\n'
+		done
+		printf '</body></html>\n'
+	} >"$_tmp" && chmod 600 "$_tmp" && mv -f "$_tmp" "$WEB_STATIC"
+	printf '%s\n' "$WEB_STATIC"
+}
+
+web_running() { # affiche le PID du serveur s'il tourne
+	[ -f "$WEB_PID" ] || return 1
+	_wp=$(cat "$WEB_PID" 2>/dev/null)
+	[ -n "$_wp" ] && kill -0 "$_wp" 2>/dev/null || return 1
+	ps -o args= -p "$_wp" 2>/dev/null | grep -q 'server\.py' || return 1
+	printf '%s\n' "$_wp"
+}
+
+web_passwd() { # [utilisateur]
+	has_python || die "$E_DEPS" "python3 requis pour la page web (voir '$PROG deps')"
+	_wu=${1:-}
+	[ -n "$_wu" ] || ask _wu "Identifiant" admin v_name
+	_p1=""; _p2=""
+	v_name "$_wu" || exit "$E_USAGE"
+	while :; do
+		ask_secret _p1 "Mot de passe pour $_wu (12 caractères minimum)"
+		if [ "${#_p1}" -lt 12 ]; then printf '  trop court\n' >&2; continue; fi
+		ask_secret _p2 "Confirmation"
+		[ "$_p1" = "$_p2" ] && break
+		printf '  les mots de passe diffèrent\n' >&2
+	done
+	# le mot de passe passe par stdin (printf est interne : absent de ps)
+	_h=$(printf '%s' "$_p1" | "$PYTHON" -I -c '
+import hashlib, os, sys
+pw = sys.stdin.buffer.read(); salt = os.urandom(16); it = 600000
+print("pbkdf2_sha256$%d$%s$%s" % (it, salt.hex(), hashlib.pbkdf2_hmac("sha256", pw, salt, it).hex()))') ||
+		die "$E_GENERIC" "calcul du hachage impossible"
+	mkdir -p "$(dirname -- "$WEB_PASSWD")"
+	_tmp=$WEB_PASSWD.tmp.$$
+	{
+		[ -f "$WEB_PASSWD" ] && grep -v "^$_wu:" "$WEB_PASSWD"
+		printf '%s:%s\n' "$_wu" "$_h"
+	} >"$_tmp" || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
+	{ chmod 600 "$_tmp" && mv -f "$_tmp" "$WEB_PASSWD"; } || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
+	log INFO "web : compte $_wu enregistré"
+	printf 'compte %s enregistré dans %s\n' "$_wu" "$WEB_PASSWD"
+}
+
+web_start() {
+	config_require_valid
+	ensure_dirs
+	web_paths
+	if ! has_python; then
+		_st=$(web_static)
+		die "$E_DEPS" "python3 absent : page statique générée (consultation locale) : $_st"
+	fi
+	[ -s "$WEB_PASSWD" ] || die "$E_CONFIG" "aucun compte : lancez d'abord '$PROG web passwd'"
+	if _wp=$(web_running); then
+		printf 'déjà démarré (PID %s) : http://%s:%s/\n' "$_wp" "$G_web_bind" "$G_web_port"
+		return 0
+	fi
+	mkdir -p "$WEB_DIR"
+	[ -f "$SHARE_DIR/web/server.py" ] || die "$E_DEPS" "serveur web introuvable : $SHARE_DIR/web/server.py (VAULTSYNC_SHAREDIR)"
+	cp "$SHARE_DIR/web/server.py" "$WEB_PY"
+	_wl0=$(wc -l <"$LOG_DIR/web.log" 2>/dev/null || echo 0)
+	chmod 600 "$WEB_PY"
+	VS_SCRIPT=$(self_path) VS_CONFIG=$(abs_path "$CONFIG_FILE") VS_PASSWD=$WEB_PASSWD \
+		VS_LOG_DIR=$LOG_DIR VS_BIND=$G_web_bind VS_PORT=$G_web_port \
+		VAULTSYNC_LOG_DIR=$LOG_DIR VAULTSYNC_STATE_DIR=$STATE_DIR \
+		nohup "$PYTHON" -I "$WEB_PY" >>"$LOG_DIR/web.log" 2>&1 </dev/null &
+	printf '%s\n' "$!" >"$WEB_PID"
+	_i=0
+	while [ "$_i" -lt 20 ]; do
+		sleep 1
+		if tail -n +"$((_wl0 + 1))" "$LOG_DIR/web.log" 2>/dev/null | grep -q "^vaultsync-web listening" && web_running >/dev/null; then
+			log INFO "web : démarré sur $G_web_bind:$G_web_port"
+			printf 'page web : http://%s:%s/ (PID %s)\n' "$G_web_bind" "$G_web_port" "$(cat "$WEB_PID")"
+			return 0
+		fi
+		web_running >/dev/null || break
+		_i=$((_i + 1))
+	done
+	tail -n 5 "$LOG_DIR/web.log" >&2
+	rm -f "$WEB_PID"
+	die "$E_GENERIC" "le serveur web n'a pas démarré (voir $LOG_DIR/web.log)"
+}
+
+# Démarrage au boot : ligne « @reboot » marquée « # vaultsync:web ». Les
+# lignes des jobs (vaultsync:job=) n'y sont pas mêlées : uninstall l'ignore.
+WEB_MARKER='vaultsync:web'
+web_boot_line() {
+	_env=''
+	for _ev in VAULTSYNC_LOG_DIR VAULTSYNC_STATE_DIR VAULTSYNC_WEB_PASSWD; do
+		eval "_evv=\${$_ev:-}"
+		[ -n "$_evv" ] && _env="$_env$_ev=$(squote "$_evv") "
+	done
+	_cl="@reboot ${_env}/bin/sh $(squote "$(self_path)") -q -c $(squote "$(abs_path "$CONFIG_FILE")") web start --boot >/dev/null 2>&1 # $WEB_MARKER"
+	case $_cl in
+	*%*) warn "le caractère % est interdit dans les chemins (cron l'interprète)"; return 1 ;;
+	esac
+	printf '%s\n' "$_cl"
+}
+
+web_boot_marked() { awk -v m="$WEB_MARKER" '!/^[ \t]*#/ && $(NF - 1) == "#" && $NF == m'; }
+web_boot_unmarked() { awk -v m="$WEB_MARKER" '!(!/^[ \t]*#/ && $(NF - 1) == "#" && $NF == m)'; }
+
+web_boot() { # enable|disable
+	command -v crontab >/dev/null 2>&1 || die "$E_DEPS" "crontab introuvable (installez cron)"
+	_cur=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
+	crontab_read >"$_cur"
+	_old=$(web_boot_marked <"$_cur")
+	if [ "$1" = enable ]; then
+		config_require_valid
+		has_python || { rm -f "$_cur"; die "$E_DEPS" "python3 requis pour la page web"; }
+		[ -s "$WEB_PASSWD" ] || { rm -f "$_cur"; die "$E_CONFIG" "aucun compte : lancez d'abord '$PROG web passwd'"; }
+		_line=$(web_boot_line) || { rm -f "$_cur"; exit "$E_CONFIG"; }
+		if [ "$_old" = "$_line" ]; then
+			rm -f "$_cur"; printf 'démarrage au boot déjà actif\n'; return 0
+		fi
+		[ -n "$_old" ] && printf 'remplace : %s\n' "$_old"
+		printf 'ajoute   : %s\n' "$_line"
+	else
+		if [ -z "$_old" ]; then
+			rm -f "$_cur"; printf 'démarrage au boot non actif\n'; return 0
+		fi
+		printf 'retire : %s\n' "$_old"
+	fi
+	if ! confirm "Modifier le crontab de $(id -un) ?"; then
+		rm -f "$_cur"; printf 'crontab inchangé\n'; exit "$E_GENERIC"
+	fi
+	web_boot_unmarked <"$_cur" >"$_cur.new"
+	[ "$1" = enable ] && printf '%s\n' "$_line" >>"$_cur.new"
+	crontab_write "$_cur.new" || { rm -f "$_cur" "$_cur.new"; die "$E_GENERIC" "écriture du crontab impossible"; }
+	rm -f "$_cur" "$_cur.new"
+	log INFO "web : démarrage au boot ${1}d"
+	printf 'crontab mis à jour\n'
+}
+
+web_boot_active() {
+	command -v crontab >/dev/null 2>&1 || return 1
+	crontab_read | web_boot_marked | grep -q .
+}
+
+# Au boot, le réseau (adresse web_bind) peut ne pas être prêt : on réessaie
+# pendant VAULTSYNC_BOOT_WAIT secondes (180 par défaut).
+web_start_boot() {
+	_bw=${VAULTSYNC_BOOT_WAIT:-180}
+	_t=0
+	while :; do
+		(web_start) && return 0
+		_rc=$?
+		case $_rc in "$E_CONFIG" | "$E_DEPS") exit "$_rc" ;; esac
+		[ "$_t" -lt "$_bw" ] || exit "$_rc"
+		sleep 10
+		_t=$((_t + 10))
+	done
+}
+
+cmd_web() {
+	web_paths
+	case ${1:-} in
+	start)
+		if [ "${2:-}" = --boot ]; then web_start_boot; else web_start; fi
+		;;
+	enable | disable) web_boot "$1" ;;
+	stop)
+		if _wp=$(web_running); then
+			kill "$_wp" && rm -f "$WEB_PID"
+			log INFO "web : arrêté"
+			printf 'arrêté\n'
+		else
+			rm -f "$WEB_PID"
+			printf 'pas démarré\n'
+		fi
+		;;
+	status)
+		global_load
+		if _wp=$(web_running); then
+			printf 'démarré (PID %s) : http://%s:%s/\n' "$_wp" "$G_web_bind" "$G_web_port"
+			if web_boot_active; then printf 'démarrage au boot : actif\n'; fi
+		else
+			printf 'arrêté\n'
+			if web_boot_active; then printf 'démarrage au boot : actif\n'; fi
+			exit "$E_GENERIC"
+		fi
+		;;
+	passwd) web_passwd "${2:-}" ;;
+	static)
+		config_require_valid
+		web_static
+		;;
+	*) die "$E_USAGE" "usage : $PROG web start|stop|status|enable|disable|passwd [user]|static" ;;
+	esac
+}
+

@@ -1,0 +1,338 @@
+# shellcheck shell=sh
+# vaultsync : lecture, validation et écriture de la configuration
+# Chargé par bin/vaultsync ; ne pas exécuter directement.
+
+# --- Configuration (SPEC §14) ------------------------------------------------
+# Format : sections [global] et [nom_du_job], lignes cle=valeur,
+# commentaires # ou ; en début de ligne, guillemets externes retirés.
+
+config_perm_check() {
+	[ -f "$CONFIG_FILE" ] || die "$E_CONFIG" "configuration introuvable : $CONFIG_FILE (lancez '$PROG setup')"
+	[ -r "$CONFIG_FILE" ] || die "$E_CONFIG" "configuration illisible : $CONFIG_FILE"
+	# shellcheck disable=SC2012
+	_perm=$(ls -ld -- "$CONFIG_FILE" | cut -c1-10)
+	case $_perm in
+	?????w???? | ????????w?)
+		die "$E_CONFIG" "$CONFIG_FILE est modifiable par le groupe ou les autres (chmod 600 conseillé) : refusé, les hooks y sont exécutés"
+		;;
+	esac
+}
+
+# Liste des sections de jobs, dans l'ordre du fichier
+config_jobs() {
+	awk '
+	{ sub(/\r$/, "") }
+	/^[ \t]*\[[A-Za-z0-9_-]+\][ \t]*$/ {
+		s = $0; sub(/^[ \t]*\[/, "", s); sub(/\][ \t]*$/, "", s)
+		if (s != "global") print s
+	}' "$CONFIG_FILE"
+}
+
+# Affiche cle=valeur de la section (valeurs nettoyées)
+config_dump() {
+	awk -v want="$1" '
+	function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+	{ sub(/\r$/, "") }
+	/^[ \t]*([#;]|$)/ { next }
+	/^[ \t]*\[/ { s = $0; sub(/^[ \t]*\[/, "", s); sub(/\][ \t]*$/, "", s); cur = s; next }
+	cur == want {
+		i = index($0, "="); if (!i) next
+		k = trim(substr($0, 1, i - 1)); v = trim(substr($0, i + 1))
+		if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+		print k "=" v
+	}' "$CONFIG_FILE"
+}
+
+# Contrôle syntaxique : sections, clés connues, doublons
+config_syntax_check() {
+	awk -v jk="$JOB_KEYS" -v gk="$GLOBAL_KEYS" -v f="$CONFIG_FILE" '
+	function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+	function err(m) { printf "%s:%d: %s\n", f, NR, m > "/dev/stderr"; n++ }
+	BEGIN {
+		c = split(jk, a, /[ \t\n]+/); for (i = 1; i <= c; i++) if (a[i] != "") J[a[i]] = 1
+		c = split(gk, a, /[ \t\n]+/); for (i = 1; i <= c; i++) if (a[i] != "") G[a[i]] = 1
+	}
+	{ sub(/\r$/, "") }
+	/^[ \t]*([#;]|$)/ { next }
+	/^[ \t]*\[/ {
+		if ($0 !~ /^[ \t]*\[[A-Za-z0-9_-]+\][ \t]*$/) { err("section invalide (lettres, chiffres, _ et - uniquement)"); cur = "!"; next }
+		s = $0; sub(/^[ \t]*\[/, "", s); sub(/\][ \t]*$/, "", s)
+		if (length(s) > 64) err("nom de section trop long")
+		if (s in seen) err("section [" s "] en double")
+		seen[s] = 1; cur = s; next
+	}
+	{
+		i = index($0, "=")
+		if (!i) { err("ligne invalide (attendu cle=valeur)"); next }
+		k = trim(substr($0, 1, i - 1))
+		if (cur == "") { err("clé \"" k "\" hors de toute section"); next }
+		if (cur == "!") next
+		if (cur == "global") { if (!(k in G)) err("clé globale inconnue : " k) }
+		else if (!(k in J)) err("clé inconnue dans [" cur "] : " k)
+		if ((cur SUBSEP k) in ks) err("clé \"" k "\" en double dans [" cur "]")
+		ks[cur SUBSEP k] = 1
+	}
+	END { exit (n > 0) }' "$CONFIG_FILE"
+}
+
+global_load() {
+	G_max_parallel=1
+	G_queue_timeout=7200
+	G_log_max_kb=1024
+	G_log_keep=5
+	G_log_retention_days=30
+	G_web_bind=127.0.0.1
+	G_web_port=8765
+	[ -f "$CONFIG_FILE" ] || return 0
+	while IFS= read -r _l; do
+		[ -n "$_l" ] || continue
+		_k=${_l%%=*}; _v=${_l#*=}
+		case $_k in
+		max_parallel) G_max_parallel=$_v ;;
+		queue_timeout) G_queue_timeout=$_v ;;
+		log_max_kb) G_log_max_kb=$_v ;;
+		log_keep) G_log_keep=$_v ;;
+		log_retention_days) G_log_retention_days=$_v ;;
+		web_bind) G_web_bind=$_v ;;
+		web_port) G_web_port=$_v ;;
+		esac
+	done <<EOF
+$(config_dump global)
+EOF
+}
+
+# Charge un job dans les variables J_* ; retourne 1 si le job n'existe pas
+job_load() {
+	J_name=$1
+	J_enabled=yes; J_protocol=''; J_host=''; J_user=''; J_port=''
+	J_source=''; J_destination=''; J_mode=incremental; J_schedule=''
+	J_retention_days=0; J_delete=no; J_exclude=''; J_gpg=no; J_gpg_recipient=''
+	J_ssh_key=''; J_secrets_file=''; J_on_success=''; J_on_failure=''
+	J_retries=3; J_retry_delay=300; J_retry_backoff=no; J_job_timeout=0; J_min_free_mb=100
+	J_smb_share=""; J_smb_mount=""; J_tls_verify=yes
+	config_jobs | grep -qx -- "$1" || return 1
+	while IFS= read -r _l; do
+		[ -n "$_l" ] || continue
+		_k=${_l%%=*}; _v=${_l#*=}
+		case $_k in
+		enabled) J_enabled=$_v ;;
+		protocol) J_protocol=$_v ;;
+		host) J_host=$_v ;;
+		user) J_user=$_v ;;
+		port) J_port=$_v ;;
+		source) J_source=$_v ;;
+		destination) J_destination=$_v ;;
+		mode) J_mode=$_v ;;
+		schedule) J_schedule=$_v ;;
+		retention_days) J_retention_days=$_v ;;
+		delete) J_delete=$_v ;;
+		exclude) J_exclude=$_v ;;
+		gpg) J_gpg=$_v ;;
+		gpg_recipient) J_gpg_recipient=$_v ;;
+		ssh_key) J_ssh_key=$_v ;;
+		secrets_file) J_secrets_file=$_v ;;
+		on_success) J_on_success=$_v ;;
+		on_failure) J_on_failure=$_v ;;
+		retries) J_retries=$_v ;;
+		retry_delay) J_retry_delay=$_v ;;
+		retry_backoff) J_retry_backoff=$_v ;;
+		job_timeout) J_job_timeout=$_v ;;
+		min_free_mb) J_min_free_mb=$_v ;;
+		smb_share) J_smb_share=$_v ;;
+		smb_mount) J_smb_mount=$_v ;;
+		tls_verify) J_tls_verify=$_v ;;
+		esac
+	done <<EOF
+$(config_dump "$1")
+EOF
+	return 0
+}
+
+# --- Validation sémantique --------------------------------------------------
+VALID_ERRS=0
+verr() { warn "config [$CUR_JOB]: $*"; VALID_ERRS=$((VALID_ERRS + 1)); }
+
+job_validate() { # suppose job_load déjà fait
+	CUR_JOB=$J_name
+	VALID_ERRS=0
+	is_bool "$J_enabled" || verr "enabled doit valoir yes ou no"
+	case $J_protocol in
+	ssh | sftp | smb | ftp | ftps) ;;
+	'') verr "protocol manquant (ssh, sftp, smb, ftp, ftps)" ;;
+	*) verr "protocol inconnu : $J_protocol" ;;
+	esac
+	# smb monté (smb_mount) : ni hôte ni utilisateur, la destination est locale
+	if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
+		case $J_host in
+		'') verr "host manquant" ;;
+		-* | *[!A-Za-z0-9._:-]*) verr "host invalide : $J_host" ;;
+		esac
+		case $J_user in
+		'') verr "user manquant" ;;
+		-* | *[!A-Za-z0-9._@-]*) verr "user invalide : $J_user" ;;
+		esac
+	fi
+	case $J_protocol in
+	ftp | ftps)
+		[ -n "$J_secrets_file" ] || verr "$J_protocol exige secrets_file (password=...)"
+		;;
+	smb)
+		if [ -n "$J_smb_mount" ]; then
+			case $J_smb_mount in /*) ;; *) verr "smb_mount doit être un chemin absolu" ;; esac
+		else
+			case $J_smb_share in
+			'') verr "smb exige smb_share (nom du partage) ou smb_mount (partage monté)" ;;
+			*[!A-Za-z0-9._\$-]*) verr "smb_share invalide : $J_smb_share" ;;
+			esac
+			[ -n "$J_secrets_file" ] || verr "smb (smbclient) exige secrets_file (password=..., domain=...)"
+			case ",$J_mode" in
+			*,incremental*) verr "mode incremental impossible avec smbclient : utilisez smb_mount" ;;
+			esac
+			case "$J_source$J_destination" in
+			*'"'* | *';'*) verr "guillemet ou ; interdits dans source et destination avec smbclient" ;;
+			esac
+		fi
+		;;
+	esac
+	is_bool "$J_tls_verify" || verr "tls_verify doit valoir yes ou no"
+	if [ -n "$J_port" ]; then
+		{ is_uint "$J_port" && [ "$J_port" -ge 1 ] && [ "$J_port" -le 65535 ]; } || verr "port invalide : $J_port"
+	fi
+	case $J_source in
+	'') verr "source manquante" ;;
+	/*) ;;
+	*) verr "source doit être un chemin absolu" ;;
+	esac
+	case $J_destination in
+	'') verr "destination manquante" ;;
+	/ | . | .. | -* | ../* | */../* | */.. | */) verr "destination refusée (racine, .., ou / final) : $J_destination" ;;
+	esac
+	mode_spec_valid "$J_mode" || verr "mode invalide : $J_mode (ex. incremental@mon-sat,archive@sun)"
+	if [ -n "$J_schedule" ]; then
+		schedule_to_cron "$J_schedule" >/dev/null || verr "schedule invalide : $J_schedule"
+	fi
+	is_uint "$J_retention_days" || verr "retention_days doit être un entier"
+	is_bool "$J_delete" || verr "delete doit valoir yes ou no"
+	is_bool "$J_gpg" || verr "gpg doit valoir yes ou no"
+	if is_true "$J_gpg" && [ -z "$J_gpg_recipient" ]; then
+		verr "gpg=yes exige gpg_recipient"
+	fi
+	case $J_ssh_key in *[[:space:]]*) verr "ssh_key ne doit pas contenir d'espace" ;; esac
+	for _p in "$J_ssh_key" "$J_secrets_file"; do
+		case $_p in '' | /*) ;; *) verr "chemin non absolu : $_p" ;; esac
+	done
+	is_uint "$J_retries" || verr "retries doit être un entier"
+	is_uint "$J_retry_delay" || verr "retry_delay doit être un entier (secondes)"
+	is_bool "$J_retry_backoff" || verr "retry_backoff doit valoir yes ou no"
+	is_uint "$J_job_timeout" || verr "job_timeout doit être un entier (secondes, 0 = illimité)"
+	is_uint "$J_min_free_mb" || verr "min_free_mb doit être un entier (Mo, 0 = pas de contrôle)"
+	CUR_JOB=''
+	[ "$VALID_ERRS" -eq 0 ]
+}
+
+global_validate() {
+	_ge=0
+	for _kv in "max_parallel:$G_max_parallel" "queue_timeout:$G_queue_timeout" \
+		"log_max_kb:$G_log_max_kb" "log_keep:$G_log_keep" \
+		"log_retention_days:$G_log_retention_days" "web_port:$G_web_port"; do
+		is_uint "${_kv#*:}" || { warn "config [global]: ${_kv%%:*} doit être un entier"; _ge=1; }
+	done
+	if is_uint "$G_max_parallel" && [ "$G_max_parallel" -lt 1 ]; then
+		warn "config [global]: max_parallel doit être >= 1"; _ge=1
+	fi
+	if is_uint "$G_log_keep" && [ "$G_log_keep" -lt 1 ]; then
+		warn "config [global]: log_keep doit être >= 1"; _ge=1
+	fi
+	case $G_web_bind in
+	0.0.0.0 | '::' | '') warn "config [global]: web_bind ne peut pas écouter sur toutes les interfaces"; _ge=1 ;;
+	esac
+	return "$_ge"
+}
+
+# Charge et valide toute la configuration ; quitte avec E_CONFIG si invalide
+config_require_valid() {
+	config_perm_check
+	config_syntax_check || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
+	global_load
+	global_validate || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
+	_bad=0
+	for _j in $(config_jobs); do
+		job_load "$_j"
+		job_validate || _bad=1
+	done
+	[ "$_bad" -eq 0 ] || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
+}
+
+yesno() { if is_true "$1"; then printf o; else printf n; fi; }
+
+# valeur protégée pour le fichier de configuration (guillemets externes ou espaces)
+cfg_quote() {
+	case $1 in
+	\"*\" | \'*\' | ' '* | *' ' | '	'* | *'	') printf "'%s'" "$1" ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+
+job_block() { # section [J_name] à partir des variables J_*
+	printf '[%s]\n' "$J_name"
+	for _k in $JOB_KEYS; do
+		eval "_v=\${J_$_k}"
+		[ -n "$_v" ] && printf '%s=%s\n' "$_k" "$(cfg_quote "$_v")"
+	done
+	return 0
+}
+
+# Remplace (ou ajoute) la section du job, après validation du fichier complet
+config_put_job() { # fichier_bloc
+	_cdir=$(dirname -- "$CONFIG_FILE")
+	mkdir -p "$_cdir" && chmod 700 "$_cdir" 2>/dev/null
+	_new=$(mktemp "$CONFIG_FILE.XXXXXX") || die "$E_GENERIC" "mktemp impossible dans $_cdir"
+	if [ -f "$CONFIG_FILE" ]; then
+		# retire la section du job ; les commentaires placés juste avant la
+		# section suivante lui appartiennent et sont conservés
+		awk -v s="$J_name" '
+			/^[ \t]*\[/ {
+				t = $0; sub(/^[ \t]*\[/, "", t); sub(/\][ \t]*$/, "", t)
+				if (skip) printf "%s", buf
+				buf = ""; skip = (t == s)
+			}
+			skip && /^[ \t]*([#;]|$)/ { buf = buf $0 "\n"; next }
+			skip { buf = ""; next }
+			{ print }' "$CONFIG_FILE" | awk 'NF { for (; blank > 0; blank--) print ""; print; next } { blank++ }' >"$_new"
+		[ -s "$_new" ] && printf '\n' >>"$_new"
+	fi
+	cat "$1" >>"$_new"
+	chmod 600 "$_new"
+	_saved=$CONFIG_FILE
+	CONFIG_FILE=$_new
+	_valid=1
+	config_syntax_check && job_load "$J_name" && job_validate && _valid=0
+	CONFIG_FILE=$_saved
+	if [ "$_valid" -ne 0 ]; then
+		rm -f "$_new"
+		return 1
+	fi
+	mv -f "$_new" "$CONFIG_FILE"
+}
+
+config_set_key() { # job clé valeur
+	_new=$(mktemp "$CONFIG_FILE.XXXXXX") || return 1
+	awk -v s="$1" -v k="$2" -v v="$(cfg_quote "$3")" '
+		function flush() { if (insec && !done) { print k "=" v; done = 1 } }
+		/^[ \t]*\[/ {
+			flush()
+			t = $0; sub(/^[ \t]*\[/, "", t); sub(/\][ \t]*$/, "", t); insec = (t == s)
+			print; next
+		}
+		insec && !done {
+			i = index($0, "=")
+			if (i) { kk = substr($0, 1, i - 1); gsub(/^[ \t]+|[ \t]+$/, "", kk)
+				if (kk == k) { print k "=" v; done = 1; next } }
+		}
+		{ print }
+		END { flush() }' "$CONFIG_FILE" >"$_new" && chmod 600 "$_new" && mv -f "$_new" "$CONFIG_FILE"
+}
+
+# dflt type valeur_actuelle repli : valeur actuelle si le type est inchangé
+dflt() { if [ "${_cur%% *}" = "$1" ] && [ -n "$2" ]; then printf "%s" "$2"; else printf "%s" "$3"; fi; }
+

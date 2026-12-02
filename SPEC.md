@@ -5,7 +5,7 @@ Statut : VALIDÉ le 2026-12-02. Référence pour le développement avec Claude C
 ## 1. Objectif
 Script POSIX `sh` (compatible bash, zsh, dash) installé sur le **serveur source** (mode push).
 Il crée et gère des tâches cron qui copient périodiquement des données vers un serveur de destination.
-Nom : `vaultsync.sh` (anciennement `backup-sync.sh`, renommé le 2026-12-02 ; chemins `/etc/vaultsync/`, utilisateur `vaultsync`, etc.), dossier : `shell-backup-file`.
+Nom : `vaultsync` (point d'entrée `bin/vaultsync`, modules dans `lib/vaultsync/` ; anciennement `vaultsync.sh`, puis `backup-sync.sh`, renommé le 2026-12-02 ; chemins `/etc/vaultsync/`, utilisateur `vaultsync`, etc.), dossier : `shell-backup-file`.
 
 ## 2. Périmètre v1
 - Données : fichiers et dossiers uniquement (dumps de base de données : v2).

@@ -1,7 +1,11 @@
 #!/bin/sh
-# Lance shellcheck (mode POSIX sh) sur le script et les scripts de test.
+# Lance shellcheck (mode POSIX sh) sur vaultsync et les scripts de test.
+# -x suit les modules chargés par bin/vaultsync : ils sont vérifiés ensemble,
+# comme un seul programme (les variables définies dans core.sh sont connues).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SC=${SHELLCHECK:-shellcheck}
-"$SC" -s sh "$ROOT/vaultsync.sh" "$ROOT"/tests/*.sh "$ROOT/tests/fake-ssh" "$ROOT/tests/fake-ssh-copy-id"
+cd "$ROOT"
+"$SC" -x -s sh bin/vaultsync
+"$SC" -s sh install.sh tests/*.sh tests/fake-ssh tests/fake-ssh-copy-id
 echo 'shellcheck : aucun problème'

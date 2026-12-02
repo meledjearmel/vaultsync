@@ -6,7 +6,7 @@ set -u
 
 SHELL_UNDER_TEST=${1:-sh}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPT=$ROOT/vaultsync.sh
+SCRIPT=$ROOT/bin/vaultsync
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -59,7 +59,7 @@ reset() {
 
 # --- epoch_to_stamp contre date -u ---
 for t in 0 951782400 1700000000 4102444799; do
-	got=$(VAULTSYNC_LIB=1 "$SHELL_UNDER_TEST" -c ". '$SCRIPT'; epoch_to_stamp $t")
+	got=$(VAULTSYNC_LIB=1 VAULTSYNC_LIBDIR="$ROOT/lib/vaultsync" "$SHELL_UNDER_TEST" -c ". '$SCRIPT'; epoch_to_stamp $t")
 	ok "epoch_to_stamp $t" test "$got" = "$(date -u -d "@$t" '+%Y%m%d-%H%M%S')"
 done
 

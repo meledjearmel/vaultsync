@@ -1,242 +1,552 @@
 # vaultsync
 
-Sauvegardes planifiées vers un serveur distant (SSH, SFTP, FTP/FTPS, SMB), en un seul script POSIX `sh`, sans dépendance obligatoire autre que les outils de transfert du protocole choisi.
+Sauvegardes planifiées d'un serveur vers un autre (SSH, SFTP, FTP/FTPS, SMB), écrites en POSIX `sh` : aucun langage à installer, seulement les outils de transfert du protocole choisi.
 
-- Modes incrémental, archive (`tar.gz`, chiffrement GPG optionnel) et copie complète, combinables selon le jour.
-- Rétention par ancienneté, en gardant toujours la dernière copie complète et la dernière archive.
-- Planification par cron : lignes marquées, sauvegarde du crontab avant chaque écriture.
-- Reprises sur erreur transitoire, délai maximal par job, hooks `on_success` / `on_failure`.
-- Verrous par job et limite globale de jobs simultanés.
-- Assistant interactif, génération et déploiement de clé SSH.
-- Page web optionnelle (python3) pour consulter et piloter les jobs.
+- Trois modes, combinables selon le jour : **incrémental** (seuls les changements partent), **archive** (`tar.gz`, chiffrement GPG possible) et **copie complète**.
+- **Rétention** : les copies trop anciennes sont supprimées, mais la dernière copie complète et la dernière archive sont toujours gardées.
+- **Planification par cron**, avec aperçu et confirmation ; le reste du crontab n'est jamais touché.
+- **Robuste** : reprises sur coupure réseau, délai maximal par job, un seul passage à la fois par job, limite de jobs simultanés, reprise normale après un redémarrage.
+- **Alertes** : une commande de ton choix est lancée en cas de succès ou d'échec.
+- **Assistant interactif** pour créer les jobs sans écrire la configuration à la main, avec génération de clé SSH.
+- **Page web** (facultative) pour suivre et piloter les sauvegardes.
 
-Le cahier des charges complet est dans [SPEC.md](SPEC.md).
+Sommaire : [Installation](#installation) · [Premier job en 5 minutes](#premier-job-en-5-minutes) · [Usage courant](#usage-courant) · [Recettes](#recettes) · [Restaurer](#restaurer-une-sauvegarde) · [Configuration](#référence-de-la-configuration) · [Commandes](#référence-des-commandes) · [Page web](#page-web) · [Dépannage](#dépannage) · [Développement](#développement)
+
+---
 
 ## Installation
 
 ```sh
-sudo install -m 755 vaultsync.sh /usr/local/bin/vaultsync
-vaultsync deps          # vérifie les outils et propose de les installer
-vaultsync setup         # crée le premier job
+git clone https://github.com/meledjearmel/vaultsync.git
+cd vaultsync
+sudo sh install.sh          # dans /usr/local
+# ou, sans droits root :
+sh install.sh               # dans ~/.local (vérifie que ~/.local/bin est dans le PATH)
 ```
 
-Dépendances selon l'usage :
-
-| Usage | Outils |
-|---|---|
-| `ssh`, SMB monté | `rsync`, `ssh` |
-| `sftp`, `ftp`, `ftps` | `lftp` |
-| `smb` sans montage | `smbclient` |
-| archives | `tar`, `gzip`, `sha256sum` ; `gpg` si `gpg=yes` |
-| clé SSH | `ssh-keygen`, `ssh-copy-id` |
-| page web | `python3` (sinon page HTML statique) |
-
-`vaultsync deps` détecte le gestionnaire de paquets (apt, dnf, yum, zypper, pacman, apk) et demande confirmation avant d'installer quoi que ce soit.
-
-## Emplacements
-
-| | Utilisateur | root |
-|---|---|---|
-| Configuration | `~/.config/vaultsync/vaultsync.conf` | `/etc/vaultsync/vaultsync.conf` |
-| Logs | `~/.local/state/vaultsync/` | `/var/log/vaultsync/` |
-| État, verrous | `~/.local/state/vaultsync/` | `/var/lib/vaultsync/` |
-
-Variables pour les changer : `VAULTSYNC_CONFIG`, `VAULTSYNC_LOG_DIR`, `VAULTSYNC_STATE_DIR` (ou l'option `-c FICHIER`).
-
-## Démarrage rapide
+Puis vérifie les outils nécessaires :
 
 ```sh
-vaultsync setup site-web      # questions : protocole, hôte, source, mode, planification…
-vaultsync dry-run site-web    # simulation : rien n'est copié ni supprimé
-vaultsync install site-web    # dry-run puis ajout de la ligne cron (confirmation demandée)
-vaultsync status site-web     # dernière exécution, résultat, log
+vaultsync deps
 ```
 
-Si le serveur refuse l'authentification SSH, `setup` propose de générer une clé `~/.ssh/vaultsync_ed25519` et de la déployer. `vaultsync keygen <job>` fait la même chose pour un job existant.
+`deps` liste ce qui manque pour **tes** jobs et propose de l'installer, après confirmation, avec le gestionnaire de paquets du système (apt, dnf, yum, zypper, pacman, apk). Sans configuration, il vérifie tous les outils possibles.
 
-## Configuration
+| Tu utilises… | Il faut |
+|---|---|
+| SSH, ou un partage SMB monté | `rsync`, `ssh` |
+| SFTP, FTP, FTPS | `lftp` |
+| SMB sans montage | `smbclient` |
+| le mode archive | `tar`, `gzip`, `sha256sum` (+ `gpg` si chiffrement) |
+| la génération de clé | `ssh-keygen`, `ssh-copy-id` |
+| la page web | `python3` |
 
-Format INI : une section `[global]` et une section par job. Le fichier est lu, jamais exécuté. Il doit être en `600` (ou au moins non modifiable par le groupe et les autres), sinon le script refuse de le lire. Exemple complet : [vaultsync.conf.example](vaultsync.conf.example).
+**Mise à jour** : `git pull` puis relance `sh install.sh`. Les fichiers sont remplacés d'un coup : un job lancé par cron pendant la mise à jour ne voit jamais un mélange de versions. La configuration, les logs et le crontab ne sont pas touchés.
+
+**Désinstallation** : `vaultsync uninstall` et `vaultsync web disable` (pour retirer les lignes cron), puis `sh install.sh --uninstall`.
+
+### Qui doit lancer vaultsync ?
+
+| Lancé par | Configuration | Logs et état |
+|---|---|---|
+| un utilisateur | `~/.config/vaultsync/vaultsync.conf` | `~/.local/state/vaultsync/` |
+| root | `/etc/vaultsync/vaultsync.conf` | `/var/log/vaultsync/`, `/var/lib/vaultsync/` |
+
+Le plus sûr est un **utilisateur dédié** (par exemple `vaultsync`), qui a seulement le droit de lire les dossiers à sauvegarder. Utilise root uniquement si les fichiers à sauvegarder l'exigent. Les tâches cron sont installées dans le crontab de l'utilisateur qui lance la commande.
+
+---
+
+## Premier job en 5 minutes
+
+Exemple : sauvegarder `/var/www` chaque nuit vers un serveur `backup.lan` accessible en SSH.
+
+**1. Créer le job avec l'assistant**
+
+```sh
+vaultsync setup site-web
+```
+
+L'assistant pose les questions une par une ; la valeur entre crochets est celle retenue si tu appuies sur Entrée :
+
+```
+Protocole (ssh, sftp, ftp, ftps, smb) [ssh] :
+Serveur de destination : backup.lan
+Utilisateur distant [vaultsync] : backup
+Port (vide = défaut) :
+Clé SSH privée (vide = clés par défaut de ssh) :
+Source à sauvegarder (chemin absolu) : /var/www
+Dossier de destination sur le serveur [backups/site-web] : /srv/backups/site-web
+Mode (incremental, full, archive ; combinable : incremental@mon-sat,archive@sun) [incremental] :
+Fréquence (hourly, daily, weekly, monthly, cron, aucune) [daily] :
+Heure (HH:MM) [02:00] : 02:30
+Rétention en jours (0 = aucune suppression) [14] :
+…   (exclusions, chiffrement, réessais, alertes : Entrée pour passer)
+Enregistrer dans /home/backup/.config/vaultsync/vaultsync.conf ? [O/n] :
+Tester la connexion maintenant ? [O/n] :
+```
+
+Une réponse invalide est simplement redemandée, avec un exemple. À la fin, l'assistant affiche le job, demande s'il faut l'enregistrer, puis teste la connexion.
+
+Si le serveur refuse la connexion SSH, l'assistant propose de **créer une clé** (`~/.ssh/vaultsync_ed25519`) et de l'installer sur le serveur. Tu tapes une dernière fois le mot de passe du serveur, et les sauvegardes se feront ensuite sans mot de passe.
+
+**2. Simuler**
+
+```sh
+vaultsync dry-run site-web
+```
+
+Le dry-run se connecte et vérifie tout (source, destination, espace libre), puis affiche ce qui serait copié ou supprimé, sans rien modifier.
+
+**3. Planifier**
+
+```sh
+vaultsync install site-web
+```
+
+```
+== dry-run de site-web ==
+…
+ajoute   : 30 2 * * * /bin/sh '/usr/local/bin/vaultsync' -q -c '…' run site-web >/dev/null # vaultsync:job=site-web
+Modifier le crontab de backup ? [o/N] o
+crontab mis à jour
+```
+
+**4. Vérifier le lendemain**
+
+```sh
+vaultsync status site-web
+```
+
+```
+job            : site-web
+actif          : yes
+protocole      : ssh
+cible          : backup@backup.lan:/srv/backups/site-web
+planification  : daily 02:30 (30 2 * * *)
+cron installé  : oui
+en cours       : non
+last_start     : 2026-12-03T02:30:00+0000
+last_status    : success
+last_rc        : 0
+last_duration  : 41
+last_log       : /home/backup/.local/state/vaultsync/jobs/site-web/20261203-023000-1234.log
+```
+
+C'est tout. Pour être prévenu en cas d'échec, ajoute une alerte (voir [Recettes](#recettes)).
+
+---
+
+## Usage courant
+
+| Je veux… | Commande |
+|---|---|
+| voir tous mes jobs et leur dernier résultat | `vaultsync list` |
+| le détail d'un job | `vaultsync status site-web` |
+| lancer une sauvegarde maintenant | `vaultsync run site-web` |
+| tester sans rien modifier | `vaultsync dry-run site-web` |
+| voir les paramètres (mots de passe masqués) | `vaultsync show site-web` |
+| modifier un job | `vaultsync setup site-web` (chaque réponse vide garde la valeur actuelle) |
+| suspendre un job sans le supprimer | `vaultsync disable site-web` (puis `enable`) |
+| vérifier la configuration après l'avoir éditée | `vaultsync check` |
+| (re)installer toutes les tâches cron | `vaultsync install` |
+| retirer la tâche cron d'un job | `vaultsync uninstall site-web` |
+| tester l'alerte d'échec | `vaultsync test-hook site-web failure` |
+| plus de détails pendant l'exécution | `vaultsync -v run site-web` |
+| répondre « oui » automatiquement (scripts) | `vaultsync -y install` |
+| utiliser une autre configuration | `vaultsync -c /chemin/autre.conf list` |
+
+Le log d'un passage est indiqué par `status` (`last_log`). Le log général est `vaultsync.log` dans le dossier des logs.
+
+---
+
+## Recettes
+
+Toutes ces recettes se font avec `vaultsync setup <job>` ou en éditant le fichier de configuration, puis `vaultsync check`.
+
+### Incrémental la semaine, archive le dimanche
+
+```ini
+mode=incremental@mon-sat,archive@sun
+schedule=daily 02:30
+retention_days=30
+```
+
+Chaque nuit, seuls les fichiers modifiés partent dans `current/`. Le dimanche, une archive `tar.gz` complète est créée. `full@1` donnerait une copie complète le 1er de chaque mois.
+
+### Être prévenu en cas d'échec
+
+```ini
+on_failure=/usr/local/bin/alerte.sh
+```
+
+La commande reçoit le nom du job, le code d'erreur, le chemin du log, etc. (voir [Hooks](#hooks)). Exemples :
+
+```ini
+; mail (nécessite mailutils ou équivalent)
+on_failure=mail -s "sauvegarde $VAULTSYNC_JOB en échec" admin@example.com < "$VAULTSYNC_LOG"
+; webhook (Slack, Teams, ntfy…)
+on_failure=curl -fsS -d "vaultsync : $VAULTSYNC_JOB en échec (code $VAULTSYNC_EXIT_CODE)" https://ntfy.sh/mon-sujet
+```
+
+Teste-la tout de suite plutôt que d'attendre une vraie panne :
+
+```sh
+vaultsync test-hook site-web failure
+```
+
+### Chiffrer les archives
+
+```ini
+mode=archive
+gpg=yes
+gpg_recipient=backup@example.com
+```
+
+La clé **publique** doit être importée chez l'utilisateur qui lance vaultsync (`gpg --import cle.pub`). La clé privée n'a pas besoin d'être sur le serveur sauvegardé. Garde-la ailleurs, sinon tu ne pourras pas restaurer.
+
+### Exclure des fichiers
+
+```ini
+exclude=*.tmp,cache/,node_modules/
+```
+
+### Vers un NAS en SFTP avec une clé
+
+```ini
+[documents]
+protocol=sftp
+host=nas.lan
+user=backup
+ssh_key=/home/backup/.ssh/vaultsync_ed25519
+source=/srv/documents
+destination=backups/documents
+schedule=daily 01:15
+```
+
+### Vers un partage Windows / Samba
+
+Deux possibilités :
+
+- **Partage monté** (recommandé, permet l'incrémental) : monte le partage en CIFS (par exemple dans `/etc/fstab`), puis :
+  ```ini
+  protocol=smb
+  smb_mount=/mnt/nas-backup
+  destination=/mnt/nas-backup/serveur1
+  ```
+  vaultsync vérifie que le partage est bien monté avant d'écrire. Il n'écrit jamais dans le dossier vide d'un montage absent.
+
+- **Sans montage** (smbclient) : modes `archive` et `full` uniquement.
+  ```ini
+  protocol=smb
+  host=nas.lan
+  smb_share=backups
+  user=backup
+  secrets_file=/home/backup/.config/vaultsync/nas.secret
+  mode=archive
+  ```
+
+### Vers un serveur FTPS
+
+```ini
+protocol=ftps
+host=ftp.example.com
+user=backup
+secrets_file=/home/backup/.config/vaultsync/ftp.secret
+```
+
+Le fichier de secrets (mode `600`, créé par `setup`) contient :
+
+```
+password=…
+```
+
+Évite le FTP en clair : le mot de passe et les données circulent sans chiffrement.
+
+### Limiter la durée et la charge
 
 ```ini
 [global]
-max_parallel=1          ; jobs simultanés
-queue_timeout=7200      ; attente maximale d'une place (s)
-log_max_kb=1024         ; rotation du log global
-log_keep=5
-log_retention_days=30   ; logs de job
-web_bind=127.0.0.1
-web_port=8765
+max_parallel=2          ; au plus 2 jobs en même temps, les autres attendent
+queue_timeout=7200      ; abandon après 2 h d'attente
 
-[site-web]
-protocol=ssh
-host=backup.example.lan
-user=backup-sync
-source=/var/www
-destination=/srv/backups/site-web
-mode=incremental@mon-sat,archive@sun
-schedule=daily 02:30
-retention_days=14
-on_failure=/usr/local/bin/alerte.sh
+[gros-job]
+job_timeout=14400       ; arrêt au bout de 4 h (code 13)
+retries=3               ; jusqu'à 3 nouvelles tentatives sur erreur réseau
+retry_delay=300
+retry_backoff=yes       ; 5 min, puis 10, puis 20
 ```
+
+---
+
+## Restaurer une sauvegarde
+
+vaultsync n'a pas de commande de restauration : les sauvegardes sont des fichiers ordinaires, lisibles avec les outils standard. Voici l'organisation sur le serveur de destination :
+
+```
+destination/
+  current/                            copie incrémentale à jour
+  history/20261202-023000/            versions précédentes des fichiers modifiés ou supprimés lors de ce passage
+  full/20261201-023000/               copies complètes (les fichiers identiques sont des liens durs : peu d'espace)
+  archives/site-web-20261129-023000.tar.gz[.gpg]
+  archives/site-web-20261129-023000.tar.gz[.gpg].sha256
+```
+
+Les dates sont en UTC.
+
+**Récupérer l'état le plus récent** (SSH) :
+
+```sh
+rsync -a backup@backup.lan:/srv/backups/site-web/current/ /var/www.restaure/
+```
+
+**Récupérer un fichier dans son ancienne version** : regarde dans `history/<date>/`, qui garde la version remplacée lors de chaque passage.
+
+**Depuis une archive** :
+
+```sh
+scp backup@backup.lan:/srv/backups/site-web/archives/site-web-20261129-023000.tar.gz* .
+sha256sum -c site-web-20261129-023000.tar.gz.sha256          # intégrité
+tar -xzf site-web-20261129-023000.tar.gz -C /tmp/restaure
+# archive chiffrée :
+gpg -d site-web-20261129-023000.tar.gz.gpg | tar -xz -C /tmp/restaure
+```
+
+Restaure d'abord dans un dossier à part, puis compare avant d'écraser quoi que ce soit. Fais aussi un essai de restauration de temps en temps : une sauvegarde jamais testée n'en est pas vraiment une.
+
+---
+
+## Référence de la configuration
+
+Format INI : une section `[global]` et une section par job. Le fichier est **lu, jamais exécuté**. Il doit être en `600` (au minimum, non modifiable par le groupe et les autres), sinon vaultsync refuse de le lire, car les hooks qu'il contient sont exécutés. Les commentaires commencent par `#` ou `;` en début de ligne. Exemple complet et commenté : [vaultsync.conf.example](vaultsync.conf.example).
+
+### `[global]`
+
+| Clé | Défaut | Rôle |
+|---|---|---|
+| `max_parallel` | `1` | nombre de jobs simultanés |
+| `queue_timeout` | `7200` | attente maximale d'une place, en secondes (code 7 ensuite) |
+| `log_max_kb` | `1024` | taille du log global avant rotation |
+| `log_keep` | `5` | nombre d'anciens logs globaux gardés |
+| `log_retention_days` | `30` | durée de conservation des logs de job |
+| `web_bind` | `127.0.0.1` | adresse d'écoute de la page web |
+| `web_port` | `8765` | port de la page web |
 
 ### Clés d'un job
 
 | Clé | Défaut | Rôle |
 |---|---|---|
-| `enabled` | `yes` | `no` : le job n'est ni lancé ni installé |
+| `enabled` | `yes` | `no` : le job n'est ni lancé ni installé dans cron |
 | `protocol` | — | `ssh`, `sftp`, `ftp`, `ftps`, `smb` |
-| `host`, `user`, `port` | — | serveur distant |
-| `source` | — | dossier local, chemin absolu |
-| `destination` | — | dossier distant (ou local pour un SMB monté) |
-| `mode` | `incremental` | `incremental`, `archive`, `full`, ou par jour : `incremental@mon-sat,archive@sun`, `full@1` (1er du mois) |
-| `schedule` | aucune | `hourly [MM]`, `daily HH:MM`, `weekly JOUR HH:MM`, `monthly JJ HH:MM`, `cron <5 champs>` |
-| `retention_days` | `0` | suppression des copies plus anciennes (0 = jamais) |
-| `delete` | `no` | incrémental : propager les suppressions de la source |
+| `host`, `user`, `port` | — | serveur distant (port par défaut du protocole) |
+| `source` | — | dossier ou fichier local, chemin absolu |
+| `destination` | — | dossier sur le serveur (ou chemin local pour un SMB monté) |
+| `mode` | `incremental` | `incremental`, `archive`, `full`, ou selon le jour : `incremental@mon-sat,archive@sun`, `full@1` |
+| `schedule` | aucune | `hourly [MM]`, `daily HH:MM`, `weekly JOUR HH:MM`, `monthly JJ HH:MM` (1 à 28), `cron m h j M js` |
+| `retention_days` | `0` | supprime les copies plus anciennes (0 = jamais) |
+| `delete` | `no` | incrémental : supprime aussi de `current/` les fichiers supprimés de la source (ils restent dans `history/`) |
 | `exclude` | — | motifs séparés par des virgules |
 | `gpg`, `gpg_recipient` | `no` | chiffrement des archives |
-| `ssh_key` | — | clé privée SSH |
-| `secrets_file` | — | fichier `600` contenant `password=…` (et `domain=…` pour SMB) |
+| `ssh_key` | — | clé privée SSH à utiliser |
+| `secrets_file` | — | fichier `600` : `password=…` (et `domain=…` pour SMB) |
 | `on_success`, `on_failure` | — | commande lancée après le job |
-| `retries`, `retry_delay`, `retry_backoff` | `3`, `300`, `no` | reprises sur erreur transitoire (réseau, délai) ; `backoff` double le délai |
+| `retries` | `3` | nouvelles tentatives sur erreur transitoire (réseau, délai dépassé) |
+| `retry_delay` | `300` | attente entre deux tentatives (s) |
+| `retry_backoff` | `no` | `yes` : le délai double à chaque tentative |
 | `job_timeout` | `0` | durée maximale en secondes (0 = illimitée) |
-| `min_free_mb` | `100` | espace libre exigé sur la destination |
-| `smb_share` | — | partage, pour `protocol=smb` via smbclient |
-| `smb_mount` | — | point de montage CIFS : rsync local, incrémental possible |
+| `min_free_mb` | `100` | espace libre exigé sur la destination (0 = pas de contrôle) |
+| `smb_share` | — | nom du partage (SMB sans montage) |
+| `smb_mount` | — | point de montage CIFS (SMB monté) |
 | `tls_verify` | `yes` | FTPS : `no` seulement pour un certificat auto-signé de confiance |
 
-Les mots de passe ne vont jamais dans la configuration, la ligne cron ni les logs : uniquement dans `secrets_file`.
+Les mots de passe ne vont **jamais** dans la configuration : seulement dans `secrets_file`. Ils n'apparaissent ni dans la ligne cron, ni dans les logs, ni dans `ps`.
 
-### Protocoles et modes
+### Protocoles et modes possibles
 
-| Protocole | Moteur | incrémental | archive | full |
+| Protocole | Outil | incrémental | archive | full |
 |---|---|---|---|---|
 | `ssh` | rsync | oui | oui | oui |
-| `sftp`, `ftp`, `ftps` | lftp | oui (mirror) | oui | oui |
-| `smb` + `smb_mount` | rsync local | oui | oui | oui |
+| `sftp`, `ftp`, `ftps` | lftp | oui | oui | oui |
+| `smb` + `smb_mount` | rsync (local) | oui | oui | oui |
 | `smb` sans montage | smbclient | non | oui | oui |
 
-FTP en clair transmet le mot de passe sans chiffrement : préférez FTPS ou SFTP.
+---
 
-### Organisation sur la destination
-
-```
-destination/
-  current/                         copie incrémentale à jour
-  history/20261202T023000Z/        fichiers remplacés ou supprimés lors de ce passage
-  full/20261201T023000Z/           copies complètes (écrites en .partial puis renommées)
-  archives/site-web-20261129T023000Z.tar.gz[.gpg]
-  archives/site-web-20261129T023000Z.tar.gz[.gpg].sha256
-```
-
-Les horodatages sont en UTC. La rétention s'appuie sur ces noms, pas sur les dates des fichiers.
-
-## Commandes
+## Référence des commandes
 
 ```
 vaultsync [options] <commande> [arguments]
-
-setup [job]               assistant (création ou modification)
-keygen <job>              clé SSH : génération, déploiement, enregistrement
-install [-f] [job]        dry-run puis installation cron ; -f malgré un dry-run en échec
-uninstall [job]           retire les lignes cron marquées
-run <job>                 exécute un job (appelé par cron)
-dry-run <job>             simulation
-list [--porcelain]        liste des jobs
-status [job]              état général ou détail d'un job
-check                     valide la configuration
-test-hook <job> [success|failure]
-deps [--check]            dépendances
-web start|stop|status|enable|disable|static
-web passwd [user]
-enable|disable <job>
-show <job>                paramètres, secrets masqués
-
-Options : -c FICHIER, -v (verbeux), -q (silencieux), -y (oui aux confirmations), -h, -V
 ```
+
+| Commande | Rôle |
+|---|---|
+| `setup [job]` | assistant de création ou de modification d'un job |
+| `keygen <job>` | crée une clé SSH, l'installe sur le serveur et l'enregistre dans le job |
+| `install [-f] [job]` | dry-run, puis ajout de la tâche cron du job (ou de tous les jobs actifs) ; `-f` installe même si le dry-run échoue |
+| `uninstall [job]` | retire les tâches cron de vaultsync |
+| `run <job>` | exécute le job (c'est ce que lance cron) |
+| `dry-run <job>` | simulation complète, sans rien modifier |
+| `list [--porcelain]` | tous les jobs ; `--porcelain` : format stable pour les scripts (champs séparés par des tabulations) |
+| `status [job]` | état général, ou détail d'un job |
+| `show <job>` | paramètres du job, secrets masqués |
+| `enable` / `disable <job>` | active ou suspend un job |
+| `check` | valide la configuration |
+| `test-hook <job> [success\|failure]` | lance l'alerte du job avec des valeurs de test |
+| `deps [--check]` | vérifie les outils ; propose de les installer (`--check` : vérification seule) |
+| `web start\|stop\|status` | page web |
+| `web enable\|disable` | relance automatique de la page web au démarrage |
+| `web passwd [user]` | crée ou change un compte de la page web |
+| `web static` | génère la page HTML statique (sans python3) |
+
+| Option | Rôle |
+|---|---|
+| `-c FICHIER` | autre fichier de configuration |
+| `-v` | plus de détails |
+| `-q` | n'affiche que les erreurs |
+| `-y` | répond oui aux confirmations (indispensable sans terminal) |
+| `-h`, `-V` | aide, version |
 
 ### Codes de retour
 
+Utiles dans un script ou dans un hook :
+
 | Code | Sens | Code | Sens |
 |---|---|---|---|
-| 0 | succès | 8 | pré-contrôle en échec (source, montage…) |
+| 0 | succès | 8 | pré-contrôle en échec (source absente, partage non monté…) |
 | 1 | erreur générique | 9 | transfert en échec |
-| 2 | usage | 10 | authentification |
+| 2 | mauvaise utilisation | 10 | authentification refusée |
 | 3 | configuration invalide | 11 | espace disque insuffisant |
-| 4 | job inconnu | 12 | dépendance manquante |
+| 4 | job inconnu | 12 | outil manquant |
 | 5 | job désactivé | 13 | `job_timeout` dépassé |
 | 6 | job déjà en cours | 20 | fonction non disponible |
-| 7 | attente d'une place dépassée | | |
+| 7 | attente d'une place trop longue | | |
 
-## Cron
+### Hooks
 
-`vaultsync install` lance d'abord un dry-run, montre la ligne et demande confirmation. Chaque ligne se termine par `# vaultsync:job=NOM`. Seules ces lignes sont modifiées par `install` et `uninstall` ; le reste du crontab est conservé, et une copie est enregistrée dans le dossier d'état avant chaque écriture. Un job sans `schedule` n'est pas installé.
-
-## Hooks
-
-`on_success` et `on_failure` sont lancés une fois les verrous libérés, avec :
+`on_success` et `on_failure` sont lancés après le job (une fois les verrous libérés), avec ces variables :
 
 | Variable | Contenu |
 |---|---|
 | `VAULTSYNC_JOB` | nom du job |
 | `VAULTSYNC_STATUS` | `success` ou `failure` |
-| `VAULTSYNC_EXIT_CODE` | code de retour du job |
-| `VAULTSYNC_LOG` | log du passage |
+| `VAULTSYNC_EXIT_CODE` | code de retour (voir le tableau ci-dessus) |
+| `VAULTSYNC_LOG` | chemin du log du passage |
 | `VAULTSYNC_DURATION` | durée en secondes |
 | `VAULTSYNC_ATTEMPTS` | nombre de tentatives |
-| `VAULTSYNC_TEST` | `1` lors d'un `test-hook` |
+| `VAULTSYNC_TEST` | `1` quand c'est un `test-hook` |
 
-L'échec d'un hook est journalisé mais ne change pas le code de retour du job. `vaultsync test-hook site-web failure` permet de vérifier une alerte sans attendre une vraie panne.
+Un hook en échec est noté dans le log, mais ne change pas le résultat du job.
+
+### Cron
+
+Chaque ligne installée se termine par `# vaultsync:job=NOM` (et `# vaultsync:web` pour la page web). vaultsync ne modifie que ces lignes. Avant chaque écriture, l'ancien crontab est copié dans `crontab-backups/` (dossier d'état). Un job sans `schedule` ou désactivé n'est pas installé.
+
+Après un redémarrage du serveur, il n'y a rien à faire : cron relance les jobs aux heures prévues, et les verrous laissés par un arrêt brutal sont repris automatiquement. Les passages prévus pendant que la machine était éteinte ne sont pas rattrapés.
+
+---
 
 ## Page web
 
 ```sh
-vaultsync web passwd admin    # 12 caractères minimum, haché en PBKDF2-SHA256
-vaultsync web start           # http://127.0.0.1:8765/
-vaultsync web stop
-vaultsync web enable          # relance la page à chaque démarrage du serveur
-vaultsync web disable
+vaultsync web passwd admin    # crée le compte (12 caractères minimum)
+vaultsync web start           # → http://127.0.0.1:8765/
+vaultsync web enable          # la relancer à chaque démarrage du serveur
 ```
 
-`web enable` ajoute une ligne `@reboot … # vaultsync:web` au crontab, après confirmation. Au démarrage, la page est relancée ; si l'adresse `web_bind` n'est pas encore disponible, le script réessaie toutes les 10 s pendant 180 s (`VAULTSYNC_BOOT_WAIT`). `uninstall` ne touche pas à cette ligne. Les sauvegardes elles-mêmes reprennent sans action après un redémarrage, puisque cron les relance ; les verrous laissés par un arrêt brutal sont repris automatiquement.
+Elle permet de :
+- voir les jobs, leur dernier résultat, leurs paramètres et leurs logs (filtres par niveau et par texte) ;
+- lancer un job ou un dry-run, tester une alerte ;
+- activer ou suspendre un job, installer ou retirer sa tâche cron (avec aperçu de la ligne, puis confirmation).
 
-Elle affiche les jobs, leurs paramètres et leurs logs (filtres par niveau et texte), et permet de lancer un job, un dry-run, un test de hook, d'activer ou désactiver un job, d'installer ou retirer sa tâche cron (avec aperçu puis confirmation).
+**Accès depuis un autre poste** : par défaut, la page n'écoute que sur la machine elle-même. Deux solutions :
+- **tunnel SSH** (recommandé, rien à ouvrir) : `ssh -L 8765:127.0.0.1:8765 serveur`, puis ouvre `http://127.0.0.1:8765/` sur ton poste ;
+- **réseau local** : mets l'adresse IP de la machine dans `web_bind` (`0.0.0.0` est refusé). La page n'a pas de HTTPS : sur un réseau qui n'est pas de confiance, place-la derrière un reverse proxy TLS.
 
-- Écoute par défaut sur `127.0.0.1`. Pour le réseau local, mettez l'adresse de la machine dans `web_bind` ; `0.0.0.0` est refusé.
-- Il n'y a pas de HTTPS : sur un réseau qui n'est pas de confiance, placez la page derrière un reverse proxy TLS ou utilisez un tunnel SSH (`ssh -L 8765:127.0.0.1:8765 serveur`).
-- Sessions de 30 min d'inactivité (12 h maximum), verrouillage de l'adresse après 5 échecs de connexion, jeton CSRF, contrôle d'`Origin`, CSP stricte, aucun JavaScript.
-- Sans python3, `web start` génère une page statique (`index.html` dans le dossier d'état, mode `600`), régénérée après chaque job, à ouvrir localement.
+**Démarrage automatique** : `web enable` ajoute une ligne `@reboot` au crontab, après confirmation. Si l'adresse réseau n'est pas encore prête au démarrage, vaultsync réessaie toutes les 10 s pendant 3 minutes (`VAULTSYNC_BOOT_WAIT`). `web disable` retire cette ligne.
 
-## Logs
+**Sécurité** : mots de passe hachés (PBKDF2-SHA256), session de 30 min d'inactivité (12 h au maximum), adresse bloquée 15 min après 5 échecs de connexion, protection CSRF et contrôle de l'origine, aucun JavaScript. La page ne lit jamais les fichiers de secrets.
 
-- Log global `vaultsync.log`, avec rotation selon `log_max_kb` et `log_keep`.
-- Un log par passage dans `jobs/<job>/`, supprimé après `log_retention_days`.
-- `-v` affiche le détail ; `-q` n'affiche que les erreurs.
+**Sans python3** : `web start` génère une page HTML statique en lecture seule (`web/index.html` dans le dossier d'état), mise à jour après chaque job. Elle n'est pas servie sur le réseau ; ouvre-la localement.
 
-## Tests
+---
 
-Les tests tournent dans un conteneur Debian qui démarre de vrais serveurs SFTP, FTP/FTPS (vsftpd) et SMB (samba). Chaque suite passe sous `dash` et sous `bash`.
+## Dépannage
+
+| Symptôme | Piste |
+|---|---|
+| `code 3` : configuration invalide | `vaultsync check` indique la ligne et la clé en cause |
+| « modifiable par le groupe ou les autres » | `chmod 600 ~/.config/vaultsync/vaultsync.conf` |
+| `code 10` : authentification refusée | `vaultsync keygen <job>`, ou vérifie `ssh_key` / `secrets_file` |
+| `code 12` : outil manquant | `vaultsync deps` |
+| `code 8` : pré-contrôle | source absente, partage SMB non monté, destination inaccessible : voir le log |
+| `code 6` : déjà en cours | le passage précédent n'est pas fini (`vaultsync status <job>`) |
+| `code 11` : espace disque | libère de la place, ou réduis `retention_days`, ou ajuste `min_free_mb` |
+| la tâche cron ne se lance pas | `crontab -l` doit montrer la ligne ; regarde le log global et le journal de cron (`/var/log/syslog` ou `journalctl -u cron`) |
+| « confirmation impossible sans terminal » | ajoute `-y` |
+| « modules introuvables » | réinstalle avec `sh install.sh`, ou indique le dossier avec `VAULTSYNC_LIBDIR` |
+| comprendre ce qui se passe | `vaultsync -v dry-run <job>`, puis le log indiqué par `status` |
+
+---
+
+## Développement
+
+### Organisation du code
+
+```
+bin/vaultsync               point d'entrée : options, choix de la sous-commande
+lib/vaultsync/
+  core.sh                   codes de retour, utilitaires, chemins, logs
+  config.sh                 lecture, validation et écriture de la configuration
+  schedule.sh               jours, modes par jour, conversion en cron
+  lock.sh                   verrous par job et places globales
+  cron.sh                   install / uninstall
+  run.sh                    exécution d'un job : reprises, délai maximal, hooks, statut
+  archive.sh                archives tar.gz (+ gpg, sha256)
+  retention.sh              suppression des copies anciennes
+  engines/common.sh         choix du moteur, classement des erreurs
+  engines/rsync.sh          ssh et SMB monté
+  engines/lftp.sh           sftp, ftp, ftps
+  engines/smbclient.sh      SMB sans montage
+  commands.sh               list, status, show, enable, check
+  deps.sh                   détection et installation des outils
+  setup.sh                  assistant, clé SSH
+  web.sh                    page web : démarrage, comptes, page statique, boot
+share/vaultsync/web/
+  server.py                 serveur web (bibliothèque standard Python uniquement)
+install.sh                  installation / désinstallation
+tests/                      suites de tests
+```
+
+`bin/vaultsync` trouve ses modules à côté de lui (`../lib/vaultsync`), y compris à travers un lien symbolique. On peut donc le lancer directement depuis le dépôt, sans l'installer. `VAULTSYNC_LIBDIR` et `VAULTSYNC_SHAREDIR` forcent d'autres emplacements.
+
+Règles du code : POSIX `sh` strict (ni `local` ni tableaux ; les variables internes des fonctions commencent par `_`), `set -u`, `umask 077`. La configuration est lue avec awk et n'est jamais « sourcée ».
+
+### Tests
+
+Les tests tournent dans un conteneur Debian, qui démarre de vrais serveurs SFTP, FTP/FTPS (vsftpd) et SMB (samba). Chaque suite passe sous `dash` et sous `bash`.
 
 ```sh
-sh tests/docker-test.sh                  # toutes les suites
+sh tests/docker-test.sh                  # toutes les suites (Docker requis)
 sh tests/docker-test.sh web-tests        # une seule suite
-sh tests/lint.sh                         # shellcheck sur le script et les tests
+sh tests/lint.sh                         # shellcheck
 ```
 
 | Suite | Couvre |
 |---|---|
-| `run-tests` | configuration, sous-commandes, logs, verrous, codes de retour |
+| `run-tests` | configuration, sous-commandes, logs, verrous, codes de retour, `install.sh` |
 | `transfer-tests` | rsync, modes, rétention, dry-run, GPG |
 | `cron-tests` | installation et retrait cron, confirmation |
 | `retry-tests` | reprises, délai maximal, hooks, pré-contrôles |
 | `protocol-tests` | SFTP, FTP, FTPS, SMB, dépendances |
 | `setup-tests` | assistant, clé SSH |
-| `web-tests` | comptes, serveur, scénario HTTP, page statique |
+| `web-tests` | comptes, serveur, scénario HTTP complet, démarrage au boot, page statique |
 
-Non couvert par les tests automatiques : SSH contre un vrai `sshd` (un faux `ssh` simule les réponses), un vrai montage CIFS, la saisie masquée sur un vrai terminal, `ssh-copy-id` réel et l'installation réelle de paquets.
+Non couvert automatiquement : SSH contre un vrai `sshd` (un faux `ssh` simule les réponses), un vrai montage CIFS, la saisie masquée sur un vrai terminal, `ssh-copy-id` réel et l'installation réelle de paquets.
 
-## Limites connues
+### Limites connues
 
-- La page web ne modifie pas les paramètres des jobs : utilisez `vaultsync setup <job>`.
-- Les sessions web et les compteurs d'échecs sont perdus au redémarrage du serveur web.
-- smbclient ne permet pas l'incrémental : montez le partage (`smb_mount`) pour en bénéficier.
+- La page web ne modifie pas les paramètres des jobs : utilise `vaultsync setup <job>`.
+- Les sessions web sont perdues au redémarrage du serveur web.
+- smbclient ne permet pas l'incrémental : monte le partage (`smb_mount`) pour en profiter.
+- Les sauvegardes prévues pendant que la machine est éteinte ne sont pas rattrapées.
+
+Le cahier des charges complet est dans [SPEC.md](SPEC.md).

@@ -1,0 +1,145 @@
+# shellcheck shell=sh
+# vaultsync : moteur lftp (sftp, ftp, ftps)
+# Chargé par bin/vaultsync ; ne pas exécuter directement.
+
+# --- Moteur lftp (sftp, ftp, ftps) ----------------------------------------------------
+lq() { # protège une valeur pour un script lftp
+	printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"
+}
+
+lftp_header() {
+	printf 'set cmd:fail-exit yes\nset net:max-retries 1\nset net:timeout %s\n' "${VAULTSYNC_NET_TIMEOUT:-20}"
+	printf 'set net:reconnect-interval-base 5\nset xfer:clobber on\n'
+	case $J_protocol in
+	sftp)
+		_cp="ssh -a -x -o ConnectTimeout=${VAULTSYNC_NET_TIMEOUT:-20}"
+		[ -z "$SECRET_PASSWORD" ] && _cp="$_cp -o BatchMode=yes"
+		[ -n "$J_ssh_key" ] && _cp="$_cp -i $J_ssh_key"
+		printf 'set sftp:connect-program %s\n' "$(lq "$_cp")"
+		_url=sftp
+		;;
+	ftp)
+		printf 'set ftp:ssl-allow no\n'
+		_url=ftp
+		;;
+	ftps)
+		if is_true "$J_tls_verify"; then _tv=yes; else _tv=no; fi
+		printf 'set ftp:ssl-force yes\nset ftp:ssl-protect-data yes\nset ssl:verify-certificate %s\n' "$_tv"
+		_url=ftp
+		;;
+	esac
+	_url="$_url://$J_host${J_port:+:$J_port}"
+	if [ -n "$SECRET_PASSWORD" ]; then
+		printf 'open --env-password -u %s %s\n' "$(lq "$J_user")" "$_url"
+	else
+		printf 'open -u %s %s\n' "$(lq "$J_user,")" "$_url"
+	fi
+}
+
+# lftp_run : script lftp lu sur l'entrée standard ; mot de passe par
+# l'environnement (LFTP_PASSWORD), jamais sur la ligne de commande
+lftp_run() {
+	{ lftp_header; cat; } >"$WORK_DIR/lftp.cmd"
+	if [ -n "$SECRET_PASSWORD" ]; then
+		LFTP_PASSWORD=$SECRET_PASSWORD lftp -f "$WORK_DIR/lftp.cmd" >"$WORK_DIR/out" 2>"$WORK_DIR/err" </dev/null
+	else
+		lftp -f "$WORK_DIR/lftp.cmd" >"$WORK_DIR/out" 2>"$WORK_DIR/err" </dev/null
+	fi
+	_lr=$?
+	cat "$WORK_DIR/out" >>"$RUN_LOG"
+	sed 's/^/[lftp] /' "$WORK_DIR/err" >>"$RUN_LOG"
+	return "$_lr"
+}
+
+lftp_excludes() {
+	while IFS= read -r _x; do
+		printf ' -X %s' "$(lq "$_x")"
+	done <"$WORK_DIR/excludes"
+}
+
+# commande de copie de la source vers DIR (mirror pour un dossier, put sinon)
+lftp_copy() { # dossier_cible options_mirror
+	if [ -d "$J_source" ]; then
+		printf 'mirror -R --no-perms --no-umask -v%s%s %s %s\n' "$2" "$(lftp_excludes)" "$(lq "$J_source")" "$(lq "$1")"
+	else
+		printf 'mkdir -p -f %s\nput -O %s %s\n' "$(lq "$1")" "$(lq "$1")" "$(lq "$J_source")"
+	fi
+}
+
+lftp_stats() {
+	_nf=$(grep -c -e '^Transferring file' -e '^put ' "$WORK_DIR/out")
+	log INFO "fichiers transférés : $_nf"
+}
+
+check_lftp() {
+	printf 'cls -1 >/dev/null\n' | lftp_run || engine_fail $? "destination injoignable ($J_protocol://$J_host)"
+}
+
+mode_incremental_lftp() {
+	log INFO "$J_protocol : pas d'historique des versions remplacées (history/) avec ce protocole"
+	_o=''
+	is_true "$J_delete" && _o="$_o --delete"
+	if [ "$DRY_RUN" -eq 1 ]; then
+		if [ -d "$J_source" ]; then
+			lftp_copy "$DEST_PATH/current" "$_o --dry-run" | lftp_run || { engine_fail $? "simulation lftp en échec"; return; }
+			grep -v '^$' "$WORK_DIR/out"
+		else
+			printf 'incremental : enverrait %s vers %s/current\n' "$J_source" "$DEST_PATH"
+		fi
+		return 0
+	fi
+	{
+		printf 'mkdir -p -f %s\n' "$(lq "$DEST_PATH")"
+		lftp_copy "$DEST_PATH/current" "$_o"
+	} | lftp_run || { engine_fail $? "synchronisation $J_protocol en échec"; return; }
+	lftp_stats
+}
+
+mode_full_lftp() {
+	_p=$DEST_PATH/full/$RUN_STAMP
+	if [ "$DRY_RUN" -eq 1 ]; then
+		if [ -d "$J_source" ]; then
+			lftp_copy "$_p" ' --dry-run' | lftp_run || { engine_fail $? "simulation lftp en échec"; return; }
+			grep -v '^$' "$WORK_DIR/out"
+		else
+			printf 'full : enverrait %s vers %s\n' "$J_source" "$_p"
+		fi
+		return 0
+	fi
+	{
+		printf 'mkdir -p -f %s\n' "$(lq "$DEST_PATH/full")"
+		lftp_copy "$_p.partial" ''
+		printf 'mv %s %s\n' "$(lq "$_p.partial")" "$(lq "$_p")"
+	} | lftp_run || { engine_fail $? "copie complète $J_protocol en échec"; return; }
+	lftp_stats
+	log INFO "copie complète : $_p"
+}
+
+archive_upload_lftp() {
+	{
+		printf 'mkdir -p -f %s\n' "$(lq "$DEST_PATH/archives")"
+		printf 'put -O %s %s\n' "$(lq "$DEST_PATH/archives")" "$(lq "$ARCH_FILE")"
+		[ -n "$ARCH_SHA" ] && printf 'put -O %s %s\n' "$(lq "$DEST_PATH/archives")" "$(lq "$ARCH_SHA")"
+		printf 'cls -1 -s --block-size=1 %s\n' "$(lq "$DEST_PATH/archives/$ARCH_NAME")"
+	} | lftp_run || { engine_fail $? "envoi de l'archive en échec"; return; }
+	ARCH_RSIZE=$(grep -F "$ARCH_NAME" "$WORK_DIR/out" | tail -n 1 | awk '{ print $1 }')
+	archive_size_check
+}
+
+list_lftp() {
+	{
+		printf 'set cmd:fail-exit no\n'
+		for _d in history full archives; do
+			printf 'echo @@%s\ncls -1 %s\n' "$_d" "$(lq "$DEST_PATH/$_d/")"
+		done
+	} | lftp_run
+	awk '/^@@/ { d = substr($0, 3); next }
+		d != "" { n = $0; sub(/\/$/, "", n); sub(/.*\//, "", n); if (n != "") print d "/" n }' "$WORK_DIR/out"
+}
+
+rm_lftp() {
+	for _v in "$@"; do
+		printf 'rm -r -f %s\n' "$(lq "$DEST_PATH/$_v")"
+	done | lftp_run
+}
+

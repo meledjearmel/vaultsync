@@ -6,7 +6,7 @@ set -u
 
 SHELL_UNDER_TEST=${1:-sh}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPT=$ROOT/vaultsync.sh
+SCRIPT=$ROOT/bin/vaultsync
 TMP=$(mktemp -d)
 cleanup_web() {
 	"$SHELL_UNDER_TEST" "$SCRIPT" web stop >/dev/null 2>&1

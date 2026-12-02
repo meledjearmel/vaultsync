@@ -7,7 +7,7 @@ set -u
 
 SHELL_UNDER_TEST=${1:-sh}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPT=$ROOT/vaultsync.sh
+SCRIPT=$ROOT/bin/vaultsync
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP" "$HOME/rt" "$HOME/smbshare/rt" "$HOME/mnt"' EXIT
 

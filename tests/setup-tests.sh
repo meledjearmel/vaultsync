@@ -6,7 +6,7 @@ set -u
 
 SHELL_UNDER_TEST=${1:-sh}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPT=$ROOT/vaultsync.sh
+SCRIPT=$ROOT/bin/vaultsync
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -87,7 +87,7 @@ ok 'heure redemandée' grep -q 'heure HH:MM' "$TMP/out"
 ok 'weekly sat 22:10' has j2 'schedule=weekly sat 22:10'
 ok 'port 2222' has j2 'port=2222'
 ok 'valeur à guillemets protégée' has j2 "on_failure='\"/bin/echo\" a \"b\"'"
-ok 'relue telle quelle' sh -c 'VAULTSYNC_LIB=1 . "$1"; CONFIG_FILE=$2; job_load j2; [ "$J_on_failure" = "\"/bin/echo\" a \"b\"" ]' _ "$SCRIPT" "$CONF"
+ok 'relue telle quelle' sh -c 'VAULTSYNC_LIB=1 VAULTSYNC_LIBDIR=${1%/bin/vaultsync}/lib/vaultsync; . "$1"; CONFIG_FILE=$2; job_load j2; [ "$J_on_failure" = "\"/bin/echo\" a \"b\"" ]' _ "$SCRIPT" "$CONF"
 
 # --- abandons : configuration inchangée ---
 cp "$CONF" "$TMP/before"
