@@ -37,6 +37,17 @@ schedule=daily 02:00
 retries=0
 on_success=echo "<b>sauvegarde</b> ok"
 on_failure=curl -s https://alerte.example/hook?token=abc123
+
+[dest:nas]
+protocol=ssh
+host=nas.lan
+user=bk
+host_key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+
+[multi]
+source=$TMP/src
+destinations=nas:$TMP/remote/multi
+retries=0
 EOF
 chmod 600 "$VAULTSYNC_CONFIG"
 
@@ -59,7 +70,11 @@ code() {
 
 # --- sous-commandes utilisées par la page ---
 code 'list --porcelain' 0 vs list --porcelain
-ok 'porcelain : 11 champs' test "$(awk -F '\t' '{ print NF }' "$TMP/out")" -eq 11
+ok 'porcelain : 11 champs' test "$(awk -F '\t' '{ print NF }' "$TMP/out" | sort -u)" -eq 11
+code 'status --porcelain (destinations)' 0 vs status multi --porcelain
+ok 'status porcelain : 8 champs' test "$(awk -F '\t' '{ print NF }' "$TMP/out")" -eq 8
+code 'dest list --porcelain' 0 vs dest list --porcelain
+ok 'dest list porcelain : empreinte' grep -q 'SHA256:' "$TMP/out"
 code 'show' 0 vs show web
 ok 'show : paramètres' grep -q '^protocol=ssh$' "$TMP/out"
 code 'disable' 0 vs disable web
@@ -88,7 +103,8 @@ ok 'message déjà démarré' grep -q 'déjà démarré' "$TMP/out"
 ok 'écoute sur 127.0.0.1 uniquement' sh -c '! grep -q "0.0.0.0" "$1"' _ "$TMP/log/web.log"
 ok 'code serveur en 600' sh -c 'ls -l "$1" | grep -q "^-rw-------"' _ "$TMP/state/web/server.py"
 
-python3 "$ROOT/tests/webclient.py" "$PORT" admin correct-horse-1 web >"$TMP/client.out" 2>&1
+vs run multi >/dev/null 2>&1
+python3 "$ROOT/tests/webclient.py" "$PORT" admin correct-horse-1 web multi nas >"$TMP/client.out" 2>&1
 _wc=$?
 grep 'ÉCHEC' "$TMP/client.out"
 tail -n 1 "$TMP/client.out"

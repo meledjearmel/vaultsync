@@ -48,25 +48,47 @@ cmd_show() {
 	config_dump "$1" | sed 's/^\(secrets_file=.*\)$/\1  (contenu masqué)/'
 }
 
+# Une ligne par destination du job chargé, champs séparés par des tabulations :
+# destination dossier mode protocole serveur statut code fin
+# (statut, code et fin : « - » si la destination n'a pas encore tourné)
+target_status_lines() {
+	_sti=0
+	_stn=$(status_get "$J_name" targets) || _stn=0
+	_stmode=$J_mode
+	targets_of "$J_destinations" | while IFS='	' read -r _sd _sp _sm; do
+		_sti=$((_sti + 1))
+		_ss=-; _sc=-; _se=-
+		if [ "$_sti" -le "${_stn:-0}" ] && [ "$(status_get "$J_name" "target_$_sti")" = "$_sd:$_sp" ]; then
+			_ss=$(status_get "$J_name" "target_${_sti}_status")
+			_sc=$(status_get "$J_name" "target_${_sti}_rc")
+			_se=$(status_get "$J_name" "target_${_sti}_end")
+		fi
+		dest_load "$_sd"
+		_srv=${J_host:-$J_smb_mount}${J_smb_share:+/$J_smb_share}
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_sd" "$_sp" "${_sm:-$_stmode}" "${J_protocol:--}" "${_srv:--}" \
+			"${_ss:--}" "${_sc:--}" "${_se:--}"
+	done
+}
+
 cmd_status() {
 	[ $# -eq 0 ] && { cmd_list; return; }
 	config_require_valid
 	job_load "$1" || die "$E_NOJOB" "job inconnu : $1"
+	if [ "${2:-}" = --porcelain ]; then
+		[ -z "$J_destinations" ] || target_status_lines
+		return 0
+	fi
+	[ -z "${2:-}" ] || die "$E_USAGE" "usage : $PROG status [job [--porcelain]]"
 	_sched=-
 	[ -n "$J_schedule" ] && _sched="$J_schedule ($(schedule_to_cron "$J_schedule"))"
 	printf 'job            : %s\n' "$1"
 	printf 'actif          : %s\n' "$J_enabled"
 	if [ -n "$J_destinations" ]; then
 		printf 'destinations   :\n'
-		_sti=0
-		_stn=$(status_get "$1" targets) || _stn=0
-		targets_of "$J_destinations" | while IFS='	' read -r _sd _sp _sm; do
-			_sti=$((_sti + 1))
+		target_status_lines | while IFS='	' read -r _sd _sp _sm _spr _ssv _ss _sc _se; do
 			_sr=-
-			if [ "$_sti" -le "${_stn:-0}" ] && [ "$(status_get "$1" "target_$_sti")" = "$_sd:$_sp" ]; then
-				_sr="$(status_get "$1" "target_${_sti}_status") (code $(status_get "$1" "target_${_sti}_rc"), $(status_get "$1" "target_${_sti}_end"))"
-			fi
-			printf '  %-12s %-28s %-24s dernier : %s\n' "$_sd" "$_sp" "${_sm:-$J_mode}" "$_sr"
+			[ "$_ss" != - ] && _sr="$_ss (code $_sc, $_se)"
+			printf '  %-12s %-28s %-24s dernier : %s\n' "$_sd" "$_sp" "$_sm" "$_sr"
 		done
 	else
 		printf 'protocole      : %s\n' "$J_protocol"

@@ -357,13 +357,23 @@ cmd_dest() {
 	[ $# -gt 0 ] && shift
 	case $_sub in
 	list)
+		# --porcelain : nom protocole serveur jobs(virgules) chiffrement empreinte
+		_porc=0
+		case ${1:-} in --porcelain) _porc=1 ;; '') ;; *) die "$E_USAGE" "usage : $PROG dest list [--porcelain]" ;; esac
 		config_require_valid
-		printf '%-16s %-6s %-28s %s\n' DESTINATION PROTO SERVEUR JOBS
+		[ "$_porc" -eq 1 ] || printf '%-16s %-6s %-28s %s\n' DESTINATION PROTO SERVEUR JOBS
 		for _d in $(config_dests); do
 			dest_load "$_d"
 			_srv=${J_host:-$J_smb_mount}${J_smb_share:+/$J_smb_share}
-			_u=$(dest_users "$_d" | tr '\n' ' ')
-			printf '%-16s %-6s %-28s %s\n' "$_d" "$J_protocol" "$_srv" "${_u:--}"
+			if [ "$_porc" -eq 1 ]; then
+				_u=$(dest_users "$_d" | paste -sd, -)
+				_fp=-
+				[ -n "$D_host_key" ] && _fp=$(host_key_fingerprint "$D_host_key")
+				printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_d" "$J_protocol" "${_srv:--}" "${_u:--}" "$D_encrypt" "${_fp:--}"
+			else
+				_u=$(dest_users "$_d" | tr '\n' ' ')
+				printf '%-16s %-6s %-28s %s\n' "$_d" "$J_protocol" "$_srv" "${_u:--}"
+			fi
 		done
 		;;
 	show)

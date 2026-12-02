@@ -137,7 +137,7 @@ main() {
 		;;
 	list) [ $# -le 1 ] || die "$E_USAGE" "usage : $PROG list [--porcelain]"; cmd_list "$@" ;;
 	status)
-		[ $# -le 1 ] || die "$E_USAGE" "usage : $PROG status [job]"
+		[ $# -le 2 ] || die "$E_USAGE" "usage : $PROG status [job [--porcelain]]"
 		cmd_status "$@"
 		;;
 	check) cmd_check ;;

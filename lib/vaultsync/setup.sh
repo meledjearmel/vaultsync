@@ -173,7 +173,7 @@ setup_connection_test() {
 	printf '  connexion en échec (détail : %s)\n' "$RUN_LOG" >&2
 	case $J_protocol in
 	ssh | sftp)
-		if [ "$ERR_CODE" -eq "$E_AUTH" ] && ask_yn "Authentification refusée : générer et déployer une clé SSH ?" o; then
+		if [ "$ERR_CODE" -eq "$E_AUTH" ] && [ "${VAULTSYNC_NONINTERACTIVE:-0}" != 1 ] && ask_yn "Authentification refusée : générer et déployer une clé SSH ?" o; then
 			keygen_deploy && return 0
 		fi
 		;;

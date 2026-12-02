@@ -27,6 +27,8 @@ ACTIONS = {
 }
 SECRET_RE = re.compile(r"((?:pass(?:word)?|pwd|token|secret|api[_-]?key)\s*[=:]\s*)\S+", re.I)
 sessions, fails, lock = {}, {}, threading.Lock()
+# sous-commandes lancées sans terminal : aucune question (ex. proposition de clé SSH)
+ENV = dict(os.environ, VAULTSYNC_NONINTERACTIVE="1")
 CSS = """body{font-family:system-ui,sans-serif;margin:0;color:#222;background:#fafafa}
 header{background:#234;color:#fff;padding:.6em 1.5em;display:flex;justify-content:space-between;align-items:center}
 header a{color:#fff;margin-right:1em}main{padding:1em 1.5em}table{border-collapse:collapse;background:#fff}
@@ -38,7 +40,7 @@ form.inline{display:inline}button{margin:2px}.err{color:#b00}.box{background:#ff
 def vs(args, timeout=900):
     try:
         p = subprocess.run(["/bin/sh", SCRIPT, "-c", CONFIG] + args, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, timeout=timeout, env=ENV)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 124, "", "délai dépassé"
@@ -99,7 +101,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def page(self, title, body, sess=None, code=200):
         nav = ""
         if sess:
-            nav = ('<nav><a href="/">Jobs</a><a href="/logs">Log global</a></nav>'
+            nav = ('<nav><a href="/">Jobs</a><a href="/dests">Destinations</a><a href="/logs">Log global</a></nav>'
                    '<form class="inline" method="post" action="/logout">%s<button>Déconnexion (%s)</button></form>'
                    % (self.csrf_field(sess), esc(sess["user"])))
         self.send(code, '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>vaultsync : %s</title>'
@@ -154,6 +156,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.log_page(sess, q)
         if url.path == "/logs":
             return self.global_log(sess, q)
+        if url.path == "/dests":
+            return self.dests_page(sess)
         self.page("Introuvable", "<p>Page inconnue.</p>", sess, 404)
 
     def login_page(self, msg="", code=200):
@@ -196,9 +200,62 @@ class Handler(http.server.BaseHTTPRequestHandler):
         logs = self.job_logs(name)[:50]
         loglist = "".join('<li><a href="/log?job=%s&amp;file=%s">%s</a></li>' % (esc(name), esc(f), esc(f)) for f in logs)
         self.page("Job %s" % name,
-                  '<p>%s</p><h2>Paramètres</h2><pre>%s</pre><h2>Exécutions récentes</h2><ul>%s</ul>'
-                  % (" ".join(self.action_button(sess, name, a, l) for a, l in buttons), esc(conf or err),
-                     loglist or "<li>aucune</li>"), sess)
+                  '<p>%s</p>%s<h2>Paramètres</h2><pre>%s</pre><h2>Exécutions récentes</h2><ul>%s</ul>'
+                  % (" ".join(self.action_button(sess, name, a, l) for a, l in buttons), self.targets_table(j),
+                     esc(conf or err), loglist or "<li>aucune</li>"), sess)
+
+    def targets_table(self, j):
+        """Détail par destination d'un job à destinations multiples (vide sinon)."""
+        if j["protocol"] != "multi":
+            return ""
+        rc, out, _ = vs(["status", j["name"], "--porcelain"], timeout=60)
+        keys = ("dest", "path", "mode", "protocol", "server", "status", "rc", "end")
+        rows = [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 7] if rc == 0 else []
+        body = "".join(
+            '<tr><td><a href="/dests#{d}">{d}</a></td><td>{p}</td><td>{m}</td><td>{pr}</td><td>{sv}</td>'
+            '<td class="{st}">{st}</td><td>{rc}</td><td>{e}</td></tr>'.format(
+                d=esc(r["dest"]), p=esc(r["path"]), m=esc(r["mode"]), pr=esc(r["protocol"]), sv=esc(r["server"]),
+                st=esc(r["status"]), rc=esc(r["rc"]), e=esc(r["end"]))
+            for r in rows)
+        return ('<h2>Destinations</h2><table><tr><th>Destination</th><th>Dossier</th><th>Mode</th><th>Protocole</th>'
+                '<th>Serveur</th><th>Dernier résultat</th><th>Code</th><th>Fin</th></tr>%s</table>'
+                % (body or '<tr><td colspan="8">Aucune destination lisible</td></tr>'))
+
+    def dests(self):
+        rc, out, _ = vs(["dest", "list", "--porcelain"], timeout=60)
+        keys = ("name", "protocol", "server", "jobs", "encrypt", "fingerprint")
+        return [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 5] if rc == 0 else []
+
+    def dests_page(self, sess):
+        rows = []
+        for d in self.dests():
+            jl = ", ".join('<a href="/job?name=%s">%s</a>' % (esc(n), esc(n)) for n in d["jobs"].split(",") if NAME_RE.match(n))
+            rows.append(
+                '<tr id="{n}"><td>{n}</td><td>{p}</td><td>{s}</td><td>{j}</td><td>{e}</td><td><code>{f}</code></td><td>{b}</td></tr>'.format(
+                    n=esc(d["name"]), p=esc(d["protocol"]), s=esc(d["server"]), j=jl or "-",
+                    e="archives chiffrées" if d["encrypt"] == "gpg" else "non", f=esc(d["fingerprint"]),
+                    b=self.dest_button(sess, d["name"])))
+        self.page("Destinations",
+                  '<table><tr><th>Destination</th><th>Protocole</th><th>Serveur</th><th>Jobs</th><th>Chiffrement</th>'
+                  '<th>Empreinte du serveur</th><th></th></tr>%s</table>'
+                  '<p>Création et modification : <code>vaultsync dest add &lt;nom&gt;</code> sur le serveur '
+                  '(la clé du serveur doit être vérifiée par une personne).</p>'
+                  % ("".join(rows) or '<tr><td colspan="7">Aucune destination</td></tr>'), sess)
+
+    def dest_button(self, sess, name):
+        return ('<form class="inline" method="post" action="/dest-test">%s<input type="hidden" name="dest" value="%s">'
+                '<button>Tester la connexion</button></form>' % (self.csrf_field(sess), esc(name)))
+
+    def do_dest_test(self, sess, data):
+        name = data.get("dest", "")
+        if not NAME_RE.match(name) or not any(d["name"] == name for d in self.dests()):
+            return self.page("Action refusée", "<p>Destination inconnue.</p>", sess, 400)
+        self.log_message("test de la destination %s par %r", name, sess["user"])
+        rc, out, err = vs(["dest", "test", name], timeout=120)
+        text = SECRET_RE.sub(r"\1****", out + err)
+        status = "succès" if rc == 0 else "échec (code %d)" % rc
+        self.page("Test de connexion : %s" % name, '<p>Résultat : %s</p><pre>%s</pre><p><a href="/dests">retour aux destinations</a></p>'
+                  % (esc(status), esc(text)), sess)
 
     def job_logs(self, name):
         d = os.path.join(LOG_DIR, "jobs", name)
@@ -269,6 +326,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.redirect("/login", [("Set-Cookie", "vs_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
         if path == "/action":
             return self.do_action(sess, data)
+        if path == "/dest-test":
+            return self.do_dest_test(sess, data)
         self.send(404, "inconnu", "text/plain; charset=utf-8")
 
     def do_login(self, data):
@@ -309,7 +368,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.log_message("action %s sur %s par %r", action, name, sess["user"])
         back = '<p><a href="/job?name=%s">retour au job</a></p>' % esc(name)
         if not sync:
-            subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG] + args, stdin=subprocess.DEVNULL,
+            subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG] + args, stdin=subprocess.DEVNULL, env=ENV,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return self.page("%s lancée" % label.capitalize(), "<p>Le job %s a été lancé en arrière-plan.</p>%s" % (esc(name), back), sess)
         rc, out, err = vs(args)

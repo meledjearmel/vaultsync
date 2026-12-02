@@ -1,5 +1,5 @@
 """Client de test de la page web vaultsync (bibliothèque standard uniquement).
-Usage : python3 webclient.py PORT UTILISATEUR MOT_DE_PASSE JOB
+Usage : python3 webclient.py PORT UTILISATEUR MOT_DE_PASSE JOB [JOB_A_DESTINATIONS DESTINATION]
 Affiche une ligne par vérification ratée et un total ; code 1 si échec."""
 import http.client
 import re
@@ -8,6 +8,7 @@ import time
 import urllib.parse
 
 PORT, USER, PASSWORD, JOB = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+MULTI, DEST = (sys.argv[5], sys.argv[6]) if len(sys.argv) > 6 else ("", "")
 passed, failed = 0, 0
 
 
@@ -123,6 +124,21 @@ check("traversée refusée (fichier)", req("GET", "/log?job=%s&file=../../vaults
 check("traversée refusée (job)", req("GET", "/log?job=..&file=x.log", cookie=cookie)[0] == 404)
 st, _, body = req("GET", "/logs?q=action", cookie=cookie)
 check("log global filtré", st == 200 and "action" in body)
+
+# --- destinations (job MULTI qui envoie vers DEST) ---
+if MULTI:
+    st, _, body = req("GET", "/job?name=%s" % MULTI, cookie=cookie)
+    check("job à destinations : tableau", st == 200 and "<h2>Destinations</h2>" in body, body[:300])
+    check("job à destinations : dernier résultat", 'href="/dests#%s"' % DEST in body and 'class="success">success' in body, body)
+    check("job classique : pas de tableau", "<h2>Destinations</h2>" not in req("GET", "/job?name=%s" % JOB, cookie=cookie)[2])
+    st, _, body = req("GET", "/dests", cookie=cookie)
+    check("page destinations", st == 200 and 'id="%s"' % DEST in body and "SHA256:" in body, body[:300])
+    check("destinations : job lié", 'href="/job?name=%s"' % MULTI in body)
+    st, _, body = req("POST", "/dest-test", {"csrf": csrf, "dest": DEST}, cookie=cookie)
+    check("test de connexion", st == 200 and "Résultat : succès" in body and "connexion réussie" in body, body)
+    check("test : destination inconnue -> 400", req("POST", "/dest-test", {"csrf": csrf, "dest": "nope"}, cookie=cookie)[0] == 400)
+    check("test : nom invalide -> 400", req("POST", "/dest-test", {"csrf": csrf, "dest": "../x"}, cookie=cookie)[0] == 400)
+    check("test : sans CSRF -> 403", req("POST", "/dest-test", {"csrf": "faux", "dest": DEST}, cookie=cookie)[0] == 403)
 
 st, _, _ = req("POST", "/logout", {"csrf": csrf}, cookie=cookie)
 check("déconnexion", st == 303)

@@ -524,6 +524,7 @@ vaultsync web enable          # la relancer à chaque démarrage du serveur
 
 Elle permet de :
 - voir les jobs, leur dernier résultat, leurs paramètres et leurs logs (filtres par niveau et par texte) ;
+- pour un job à plusieurs destinations, le dernier résultat de chacune ; la page « Destinations » liste les serveurs, leur empreinte, les jobs qui les utilisent, et permet de tester la connexion ;
 - lancer un job ou un dry-run, tester une alerte ;
 - activer ou suspendre un job, installer ou retirer sa tâche cron (avec aperçu de la ligne, puis confirmation).
 
