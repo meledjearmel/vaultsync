@@ -1,0 +1,5 @@
+#!/bin/sh
+# Faux ssh-copy-id : note ses arguments et « déploie » la clé en levant
+# l'erreur simulée par fake-ssh (FAKESSH_ERR_FILE).
+printf '%s\n' "$*" >>"${FAKECOPYID_LOG:?}"
+rm -f "${FAKESSH_ERR_FILE:-/nonexistent}"

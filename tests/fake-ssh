@@ -13,6 +13,11 @@ while [ $# -gt 0 ]; do
 	esac
 done
 shift # hôte
+#   FAKESSH_ERR_FILE=f        si f existe : échec avec son contenu comme message
+if [ -n "${FAKESSH_ERR_FILE:-}" ] && [ -f "$FAKESSH_ERR_FILE" ]; then
+	cat "$FAKESSH_ERR_FILE" >&2
+	exit 255
+fi
 if [ -n "${FAKESSH_ERR:-}" ]; then
 	printf '%s\n' "$FAKESSH_ERR" >&2
 	exit 255
