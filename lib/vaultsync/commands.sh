@@ -18,13 +18,15 @@ cmd_list() {
 		if cron_active "$_j"; then _cr=oui; else _cr=non; fi
 		if lock_holder "$LOCK_DIR/job.$_j" >/dev/null 2>&1; then _run=oui; else _run=non; fi
 		if is_true "$J_enabled"; then _en=oui; else _en=non; fi
+		_pr=$J_protocol
+		[ -n "$J_destinations" ] && _pr=multi
 		if [ "$_porc" -eq 1 ]; then
 			_lrc=$(status_get "$_j" last_rc) || _lrc=''
 			_llog=$(status_get "$_j" last_log) || _llog=''
-			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_j" "$_en" "$J_protocol" \
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_j" "$_en" "$_pr" \
 				"${J_schedule:--}" "${_last:--}" "${_res:--}" "${_lrc:--}" "$_cr" "$_run" "${_llog:--}" "$J_mode"
 		else
-			printf '%-20s %-6s %-6s %-25s %-8s %-5s %s\n' "$_j" "$_en" "$J_protocol" "${_last:--}" "${_res:--}" "$_cr" "$_run"
+			printf '%-20s %-6s %-6s %-25s %-8s %-5s %s\n' "$_j" "$_en" "$_pr" "${_last:--}" "${_res:--}" "$_cr" "$_run"
 		fi
 	done
 }
@@ -54,8 +56,22 @@ cmd_status() {
 	[ -n "$J_schedule" ] && _sched="$J_schedule ($(schedule_to_cron "$J_schedule"))"
 	printf 'job            : %s\n' "$1"
 	printf 'actif          : %s\n' "$J_enabled"
-	printf 'protocole      : %s\n' "$J_protocol"
-	printf 'cible          : %s@%s:%s\n' "$J_user" "$J_host" "$J_destination"
+	if [ -n "$J_destinations" ]; then
+		printf 'destinations   :\n'
+		_sti=0
+		_stn=$(status_get "$1" targets) || _stn=0
+		targets_of "$J_destinations" | while IFS='	' read -r _sd _sp _sm; do
+			_sti=$((_sti + 1))
+			_sr=-
+			if [ "$_sti" -le "${_stn:-0}" ] && [ "$(status_get "$1" "target_$_sti")" = "$_sd:$_sp" ]; then
+				_sr="$(status_get "$1" "target_${_sti}_status") (code $(status_get "$1" "target_${_sti}_rc"), $(status_get "$1" "target_${_sti}_end"))"
+			fi
+			printf '  %-12s %-28s %-24s dernier : %s\n' "$_sd" "$_sp" "${_sm:-$J_mode}" "$_sr"
+		done
+	else
+		printf 'protocole      : %s\n' "$J_protocol"
+		printf 'cible          : %s@%s:%s\n' "$J_user" "$J_host" "$J_destination"
+	fi
 	printf 'source         : %s\n' "$J_source"
 	printf 'mode           : %s\n' "$J_mode"
 	printf 'planification  : %s\n' "$_sched"

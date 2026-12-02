@@ -78,6 +78,14 @@ v_day() { day_num "$1" >/dev/null || bad "jour : mon tue wed thu fri sat sun"; }
 v_dom() { { is_uint "$1" && [ "$1" -ge 1 ] && [ "$1" -le 28 ]; } || bad "jour du mois entre 1 et 28"; }
 v_cron() { schedule_to_cron "cron $1" >/dev/null || bad "5 champs cron attendus, ex. */15 * * * *"; }
 v_gpg() { [ -n "$1" ] || bad "destinataire gpg (identifiant ou e-mail de la clé publique)"; }
+v_targets() {
+	[ "$1" = aucune ] && return 0
+	_vt=$(targets_of "$1" 2>&1) || { bad "$(printf '%s' "$_vt" | head -n 1)"; return 1; }
+	[ -n "$_vt" ] || { bad "au moins une destination (ou « aucune »)"; return 1; }
+	for _vn in $(printf '%s\n' "$_vt" | cut -f1); do
+		dest_exists "$_vn" || { bad "destination inconnue : $_vn (créez-la avec '$PROG dest add $_vn')"; return 1; }
+	done
+}
 
 setup_schedule() {
 	# job existant sans planification : « aucune » proposé ; nouveau job : daily
@@ -192,41 +200,54 @@ cmd_setup() {
 		SETUP_NEW=1
 	fi
 
-	ask J_protocol "Protocole (ssh, sftp, ftp, ftps, smb)" "${J_protocol:-ssh}" v_proto
-	if [ "$J_protocol" = smb ]; then
-		_m=n
-		[ -n "$J_smb_mount" ] && _m=o
-		if ask_yn "Le partage SMB est-il monté localement (CIFS, fstab) ?" "$_m"; then
-			ask J_smb_mount "Point de montage" "$J_smb_mount" v_abs
-			J_smb_share=''; J_host=''; J_user=''; J_port=''; J_secrets_file=''
-		else
-			J_smb_mount=''
-			ask J_smb_share "Nom du partage" "$J_smb_share" v_share
-		fi
+	_dl=$(config_dests | tr '\n' ' ')
+	if [ -n "$_dl" ]; then
+		printf '  destinations enregistrées : %s\n' "$_dl" >&2
+		ask _dsp "Destinations (ex. nas:/serveurs/web, offsite:/web:archive ; aucune = connexion propre au job)" "${J_destinations:-aucune}" v_targets
+		if [ "$_dsp" = aucune ]; then J_destinations=''; else J_destinations=$_dsp; fi
+	fi
+	if [ -n "$J_destinations" ]; then
+		for _ck in $CONN_KEYS; do eval "J_$_ck=''"; done
+		J_tls_verify=yes
 	else
-		J_smb_mount=''; J_smb_share=''
-	fi
-	if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
-		ask J_host "Serveur de destination" "$J_host" v_host
-		ask J_user "Utilisateur distant" "${J_user:-vaultsync}" v_user
-		ask J_port "Port (vide = défaut)" "$J_port" v_port
-	fi
-	case $J_protocol in
-	ssh | sftp)
-		ask J_ssh_key "Clé SSH privée (vide = clés par défaut de ssh)" "$J_ssh_key" v_abs_opt
-		J_secrets_file=''
-		;;
-	ftp | ftps | smb)
-		if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then setup_secret; fi
-		J_ssh_key=''
-		;;
-	esac
-	if [ "$J_protocol" = ftps ]; then
-		if ask_yn "Vérifier le certificat TLS du serveur ?" "$(yesno "$J_tls_verify")"; then J_tls_verify=yes; else J_tls_verify=no; fi
+		ask J_protocol "Protocole (ssh, sftp, ftp, ftps, smb)" "${J_protocol:-ssh}" v_proto
+		if [ "$J_protocol" = smb ]; then
+			_m=n
+			[ -n "$J_smb_mount" ] && _m=o
+			if ask_yn "Le partage SMB est-il monté localement (CIFS, fstab) ?" "$_m"; then
+				ask J_smb_mount "Point de montage" "$J_smb_mount" v_abs
+				J_smb_share=''; J_host=''; J_user=''; J_port=''; J_secrets_file=''
+			else
+				J_smb_mount=''
+				ask J_smb_share "Nom du partage" "$J_smb_share" v_share
+			fi
+		else
+			J_smb_mount=''; J_smb_share=''
+		fi
+		if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
+			ask J_host "Serveur de destination" "$J_host" v_host
+			ask J_user "Utilisateur distant" "${J_user:-vaultsync}" v_user
+			ask J_port "Port (vide = défaut)" "$J_port" v_port
+		fi
+		case $J_protocol in
+		ssh | sftp)
+			ask J_ssh_key "Clé SSH privée (vide = clés par défaut de ssh)" "$J_ssh_key" v_abs_opt
+			J_secrets_file=''
+			;;
+		ftp | ftps | smb)
+			if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then setup_secret; fi
+			J_ssh_key=''
+			;;
+		esac
+		if [ "$J_protocol" = ftps ]; then
+			if ask_yn "Vérifier le certificat TLS du serveur ?" "$(yesno "$J_tls_verify")"; then J_tls_verify=yes; else J_tls_verify=no; fi
+		fi
 	fi
 
 	ask J_source "Source à sauvegarder (chemin absolu)" "$J_source" v_source
-	ask J_destination "Dossier de destination sur le serveur" "${J_destination:-backups/$J_name}" v_dest
+	if [ -z "$J_destinations" ]; then
+		ask J_destination "Dossier de destination sur le serveur" "${J_destination:-backups/$J_name}" v_dest
+	fi
 	_dm=$J_mode
 	if [ "$J_protocol" = smb ] && [ -z "$J_smb_mount" ]; then
 		printf '  smbclient : modes full et archive uniquement\n' >&2
@@ -277,7 +298,19 @@ cmd_setup() {
 
 	global_load
 	if ask_yn "Tester la connexion maintenant ?" o; then
-		if setup_connection_test; then
+		if [ -n "$J_destinations" ]; then
+			_tok=0
+			for _td in $(targets_of "$J_destinations" | cut -f1 | awk '!seen[$0]++'); do
+				printf '[destination %s]\n' "$_td" >&2
+				( dest_connection_test "$_td" ) || _tok=1
+			done
+			if [ "$_tok" -eq 0 ]; then
+				printf '\nÉtapes suivantes : %s dry-run %s, puis %s install %s\n' "$PROG" "$J_name" "$PROG" "$J_name" >&2
+			else
+				printf '\nConnexion à corriger (%s dest test <nom>), puis : %s dry-run %s\n' "$PROG" "$PROG" "$J_name" >&2
+				exit "$E_PRECHECK"
+			fi
+		elif setup_connection_test; then
 			printf '\nÉtapes suivantes : %s dry-run %s, puis %s run %s, puis %s install %s\n' \
 				"$PROG" "$J_name" "$PROG" "$J_name" "$PROG" "$J_name" >&2
 		else
@@ -304,6 +337,9 @@ keygen_deploy() { # job chargé dans J_*
 	printf 'déploiement sur %s@%s (le mot de passe distant peut être demandé)...\n' "$J_user" "$J_host" >&2
 	set -- -i "$_key.pub"
 	[ -n "$J_port" ] && set -- "$@" -p "$J_port"
+	_pin=$(ssh_pin_opts)
+	# shellcheck disable=SC2086 # options -o séparées volontairement
+	[ -n "$_pin" ] && set -- "$@" $_pin
 	if command -v "${VAULTSYNC_SSH_COPY_ID:-ssh-copy-id}" >/dev/null 2>&1; then
 		"${VAULTSYNC_SSH_COPY_ID:-ssh-copy-id}" "$@" "$J_user@$J_host" || { warn "déploiement de la clé en échec"; return "$E_AUTH"; }
 	else
@@ -315,7 +351,7 @@ keygen_deploy() { # job chargé dans J_*
 			{ warn "déploiement de la clé en échec"; return "$E_AUTH"; }
 	fi
 	if [ "$J_ssh_key" != "$_key" ]; then
-		config_set_key "$J_name" ssh_key "$_key" || { warn "impossible d'enregistrer ssh_key"; return "$E_CONFIG"; }
+		config_set_key "${KEY_SECTION:-$J_name}" ssh_key "$_key" || { warn "impossible d'enregistrer ssh_key"; return "$E_CONFIG"; }
 		J_ssh_key=$_key
 		printf 'ssh_key=%s enregistré dans le job %s\n' "$_key" "$J_name" >&2
 	fi
@@ -333,6 +369,7 @@ cmd_keygen() {
 	[ $# -eq 1 ] || die "$E_USAGE" "usage : $PROG keygen <job>"
 	config_require_valid
 	job_load "$1" || die "$E_NOJOB" "job inconnu : $1"
+	[ -z "$J_destinations" ] || die "$E_USAGE" "le job $1 utilise des destinations : $PROG dest keygen <destination>"
 	case $J_protocol in ssh | sftp) ;; *) die "$E_USAGE" "keygen concerne les jobs ssh et sftp" ;; esac
 	command -v ssh-keygen >/dev/null 2>&1 || die "$E_DEPS" "ssh-keygen introuvable (voir '$PROG deps')"
 	ensure_dirs

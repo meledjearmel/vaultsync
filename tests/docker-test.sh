@@ -4,7 +4,7 @@
 # Usage : tests/docker-test.sh [suite...]   (défaut : toutes)
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SUITES=${*:-run-tests transfer-tests cron-tests retry-tests protocol-tests setup-tests web-tests}
+SUITES=${*:-run-tests transfer-tests cron-tests retry-tests protocol-tests setup-tests web-tests dest-tests}
 docker build -q -t vaultsync-test "$ROOT/tests" >/dev/null
 # MSYS_NO_PATHCONV : évite la conversion des chemins sous Git Bash (Windows)
 MSYS_NO_PATHCONV=1 docker run --rm -v "$ROOT:/src:ro" vaultsync-test "

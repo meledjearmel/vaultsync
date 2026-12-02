@@ -10,7 +10,7 @@ Sauvegardes planifiées d'un serveur vers un autre (SSH, SFTP, FTP/FTPS, SMB), �
 - **Assistant interactif** pour créer les jobs sans écrire la configuration à la main, avec génération de clé SSH.
 - **Page web** (facultative) pour suivre et piloter les sauvegardes.
 
-Sommaire : [Installation](#installation) · [Premier job en 5 minutes](#premier-job-en-5-minutes) · [Usage courant](#usage-courant) · [Recettes](#recettes) · [Restaurer](#restaurer-une-sauvegarde) · [Configuration](#référence-de-la-configuration) · [Commandes](#référence-des-commandes) · [Page web](#page-web) · [Dépannage](#dépannage) · [Développement](#développement)
+Sommaire : [Installation](#installation) · [Premier job en 5 minutes](#premier-job-en-5-minutes) · [Usage courant](#usage-courant) · [Plusieurs destinations](#plusieurs-destinations) · [Recettes](#recettes) · [Restaurer](#restaurer-une-sauvegarde) · [Configuration](#référence-de-la-configuration) · [Commandes](#référence-des-commandes) · [Page web](#page-web) · [Dépannage](#dépannage) · [Développement](#développement)
 
 ---
 
@@ -156,6 +156,61 @@ C'est tout. Pour être prévenu en cas d'échec, ajoute une alerte (voir [Recett
 | utiliser une autre configuration | `vaultsync -c /chemin/autre.conf list` |
 
 Le log d'un passage est indiqué par `status` (`last_log`). Le log général est `vaultsync.log` dans le dossier des logs.
+
+---
+
+## Plusieurs destinations
+
+Quand plusieurs jobs envoient vers les mêmes serveurs, ou qu'un job doit envoyer vers plusieurs serveurs, déclare chaque serveur **une seule fois** comme destination, puis associe-le aux jobs avec le dossier voulu.
+
+**1. Déclarer les destinations** (assistant) :
+
+```sh
+vaultsync dest add nas        # NAS du bureau, en SFTP
+vaultsync dest add offsite    # serveur externe, en SSH
+```
+
+L'assistant demande le protocole, le serveur, le compte, puis :
+- **SSH et SFTP** : il récupère la clé du serveur et affiche son empreinte. Vérifie-la sur le serveur (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) avant d'accepter. Elle est ensuite exigée à chaque connexion : un serveur qui se fait passer pour le tien est refusé (code 10).
+- **FTPS et SMB** : il demande le mot de passe et l'enregistre dans `secrets/<nom>` (dossier `700`, fichier `600`), jamais dans la configuration.
+- **FTP en clair** : refusé, sauf accord explicite.
+- **Archives chiffrées seulement** (facultatif) : la destination ne reçoit que des archives GPG qu'elle ne peut pas lire. Idéal pour un serveur externe auquel tu fais moins confiance.
+
+À la fin, il teste la connexion et propose de créer une clé SSH si le serveur la refuse.
+
+**2. Associer les destinations aux jobs** (`vaultsync setup <job>` propose la liste, ou dans la configuration) :
+
+```ini
+[site-web]
+source=/var/www
+destinations=nas:/sauvegardes/web, offsite:/web:archive@sun
+
+[base-donnees]
+source=/var/backups/mysql
+destinations=nas:/sauvegardes/bdd
+```
+
+Forme : `destination:dossier[:mode]`, séparées par des virgules.
+- Le **dossier** est propre au job : `site-web` et `base-donnees` partagent le même NAS, chacun dans son dossier. Sans dossier, c'est le nom du job.
+- Le **mode** est facultatif ; sans lui, c'est le `mode` du job. Exemple : `offsite:/web:archive@sun` n'envoie qu'une archive le dimanche. Pour plusieurs parties, sépare-les par `+` : `incremental@mon-sat+archive@sun`.
+
+**3. Utiliser** : rien ne change. `vaultsync run site-web` envoie vers chaque destination l'une après l'autre (modes, réessais, rétention). Si l'une échoue, les autres sont quand même faites ; le job est alors en échec et l'alerte `on_failure` part. `vaultsync status site-web` montre le dernier résultat de chaque destination.
+
+**Protections** :
+- `check` refuse deux jobs qui écriraient dans le même dossier d'une destination, ou l'un dans l'autre : la rétention de l'un effacerait les sauvegardes de l'autre.
+- Un fichier de secrets lisible par d'autres, ou appartenant à un autre utilisateur, bloque le job (code 8).
+- Un job à destinations ne peut pas avoir ses propres `host`, `user`, `protocol`… : la connexion appartient à la destination.
+
+| Commande | Rôle |
+|---|---|
+| `vaultsync dest list` | destinations et jobs qui les utilisent |
+| `vaultsync dest show nas` | paramètres, empreinte du serveur, jobs |
+| `vaultsync dest add nas` | crée la destination, ou la modifie (signale un changement de clé du serveur) |
+| `vaultsync dest test nas` | teste la connexion |
+| `vaultsync dest keygen nas` | crée et installe une clé SSH dédiée |
+| `vaultsync dest rm nas` | supprime une destination inutilisée et son fichier de secrets |
+
+Les jobs « classiques », avec `protocol`, `host`, etc. dans leur propre section, continuent de fonctionner sans changement.
 
 ---
 
@@ -357,6 +412,20 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `smb_share` | — | nom du partage (SMB sans montage) |
 | `smb_mount` | — | point de montage CIFS (SMB monté) |
 | `tls_verify` | `yes` | FTPS : `no` seulement pour un certificat auto-signé de confiance |
+| `destinations` | — | `nom:dossier[:mode], …` : envoi vers des destinations nommées (remplace `protocol`, `host`, `user`, `port`, `destination`, `ssh_key`, `secrets_file`, `smb_*`) |
+
+### `[dest:NOM]` : destinations nommées
+
+| Clé | Défaut | Rôle |
+|---|---|---|
+| `protocol`, `host`, `user`, `port` | — | comme pour un job |
+| `ssh_key` | — | clé privée SSH |
+| `secrets_file` | `secrets/NOM` | fichier de mots de passe (`600`, dans un dossier `700`) |
+| `smb_share`, `smb_mount`, `tls_verify` | — | comme pour un job |
+| `host_key` | — | SSH/SFTP : clé du serveur, **obligatoire**, enregistrée par `dest add` |
+| `allow_insecure` | `no` | FTP en clair : `yes` pour l'autoriser |
+| `encrypt` | `no` | `gpg` : uniquement des archives chiffrées sur cette destination |
+| `gpg_recipient` | — | destinataire GPG si `encrypt=gpg` |
 
 Les mots de passe ne vont **jamais** dans la configuration : seulement dans `secrets_file`. Ils n'apparaissent ni dans la ligne cron, ni dans les logs, ni dans `ps`.
 
@@ -381,6 +450,7 @@ vaultsync [options] <commande> [arguments]
 |---|---|
 | `setup [job]` | assistant de création ou de modification d'un job |
 | `keygen <job>` | crée une clé SSH, l'installe sur le serveur et l'enregistre dans le job |
+| `dest list\|show\|add\|test\|keygen\|rm [nom]` | destinations nommées (voir [Plusieurs destinations](#plusieurs-destinations)) |
 | `install [-f] [job]` | dry-run, puis ajout de la tâche cron du job (ou de tous les jobs actifs) ; `-f` installe même si le dry-run échoue |
 | `uninstall [job]` | retire les tâches cron de vaultsync |
 | `run <job>` | exécute le job (c'est ce que lance cron) |
@@ -475,7 +545,7 @@ Elle permet de :
 |---|---|
 | `code 3` : configuration invalide | `vaultsync check` indique la ligne et la clé en cause |
 | « modifiable par le groupe ou les autres » | `chmod 600 ~/.config/vaultsync/vaultsync.conf` |
-| `code 10` : authentification refusée | `vaultsync keygen <job>`, ou vérifie `ssh_key` / `secrets_file` |
+| `code 10` : authentification refusée | `vaultsync keygen <job>` (ou `dest keygen <nom>`), ou vérifie `ssh_key` / `secrets_file` ; « Host key verification failed » : la clé du serveur a changé, vérifie puis `vaultsync dest add <nom>` |
 | `code 12` : outil manquant | `vaultsync deps` |
 | `code 8` : pré-contrôle | source absente, partage SMB non monté, destination inaccessible : voir le log |
 | `code 6` : déjà en cours | le passage précédent n'est pas fini (`vaultsync status <job>`) |
@@ -509,6 +579,7 @@ lib/vaultsync/
   commands.sh               list, status, show, enable, check
   deps.sh                   détection et installation des outils
   setup.sh                  assistant, clé SSH
+  dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
   web.sh                    page web : démarrage, comptes, page statique, boot
 share/vaultsync/web/
   server.py                 serveur web (bibliothèque standard Python uniquement)
@@ -539,8 +610,9 @@ sh tests/lint.sh                         # shellcheck
 | `protocol-tests` | SFTP, FTP, FTPS, SMB, dépendances |
 | `setup-tests` | assistant, clé SSH |
 | `web-tests` | comptes, serveur, scénario HTTP complet, démarrage au boot, page statique |
+| `dest-tests` | destinations : validation, plusieurs destinations, secrets, clé d'hôte (vrai sshd), assistant |
 
-Non couvert automatiquement : SSH contre un vrai `sshd` (un faux `ssh` simule les réponses), un vrai montage CIFS, la saisie masquée sur un vrai terminal, `ssh-copy-id` réel et l'installation réelle de paquets.
+Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh` simule les réponses ; SFTP et la clé d'hôte épinglée, eux, sont testés contre un vrai `sshd`), un vrai montage CIFS, la saisie masquée sur un vrai terminal, `ssh-copy-id` réel et l'installation réelle de paquets.
 
 ### Limites connues
 

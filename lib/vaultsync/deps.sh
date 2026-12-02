@@ -23,6 +23,18 @@ deps_needed() {
 		esac
 		is_true "$J_gpg" && printf '%s\n' gpg
 	done
+	for _d in $(config_dests); do
+		dest_load "$_d"
+		case $J_protocol in
+		ssh) printf '%s\n' rsync ssh ;;
+		sftp) printf '%s\n' lftp ssh ;;
+		ftp | ftps) printf '%s\n' lftp ;;
+		smb)
+			if [ -n "$J_smb_mount" ]; then printf '%s\n' rsync mount.cifs; else printf '%s\n' smbclient; fi
+			;;
+		esac
+		[ "$D_encrypt" = gpg ] && printf '%s\n' gpg
+	done
 	return 0
 }
 

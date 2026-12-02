@@ -15,6 +15,7 @@ lftp_header() {
 		_cp="ssh -a -x -o ConnectTimeout=${VAULTSYNC_NET_TIMEOUT:-20}"
 		[ -z "$SECRET_PASSWORD" ] && _cp="$_cp -o BatchMode=yes"
 		[ -n "$J_ssh_key" ] && _cp="$_cp -i $J_ssh_key"
+		[ -n "$SSH_PIN" ] && _cp="$_cp $SSH_PIN"
 		printf 'set sftp:connect-program %s\n' "$(lq "$_cp")"
 		_url=sftp
 		;;

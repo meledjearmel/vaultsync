@@ -64,14 +64,10 @@ precheck_local() {
 		return "$E_PRECHECK"
 	fi
 	if [ -n "$J_secrets_file" ]; then
-		[ -f "$J_secrets_file" ] || { log ERROR "fichier de secrets introuvable : $J_secrets_file"; return "$E_PRECHECK"; }
-		# shellcheck disable=SC2012
-		case $(ls -ld -- "$J_secrets_file" | cut -c1-10) in
-		????r????? | ?????w???? | ??????x??? | ???????r?? | ????????w? | ?????????x)
-			log ERROR "fichier de secrets accessible au groupe ou aux autres (chmod 600 exigé) : $J_secrets_file"
+		if ! _spm=$(secrets_perm_ok "$J_secrets_file" 2>&1); then
+			log ERROR "$_spm"
 			return "$E_PRECHECK"
-			;;
-		esac
+		fi
 	fi
 	# archive : construite localement, il faut la place de la source dans TMPDIR
 	case " $_modes " in
@@ -193,6 +189,48 @@ job_execute() {
 	done
 }
 
+# Job à plusieurs destinations : un passage complet par destination (modes,
+# réessais, rétention), dans l'ordre. Un échec n'arrête pas les suivantes,
+# sauf job_timeout ; le code rendu est celui du premier échec.
+run_targets() {
+	if [ -z "$J_destinations" ]; then
+		job_execute
+		return
+	fi
+	_rtjob=$J_name
+	_rtfirst=0; _rtatt=0; _rti=0
+	_rtlist=$(targets_of "$J_destinations")
+	_rtn=$(printf '%s\n' "$_rtlist" | grep -c .)
+	while IFS='	' read -r _rtd _rtp _rtm <&3; do
+		_rti=$((_rti + 1))
+		if [ "$TIMED_OUT" -eq 1 ]; then
+			log ERROR "destination $_rtd ($_rtp) : non traitée (job_timeout dépassé)"
+			_rtrc=$E_TIMEOUT
+		else
+			target_apply "$_rtjob" "$_rtd" "$_rtp" "$_rtm"
+			log INFO "== destination $_rti/$_rtn : $_rtd ($J_protocol${J_host:+ $J_host}) dossier $_rtp mode $J_mode =="
+			job_execute </dev/null
+			_rtrc=$?
+			[ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"
+			WORK_DIR=''
+			_rtatt=$((_rtatt + ${ATTEMPTS:-0}))
+		fi
+		if [ "$_rtrc" -eq 0 ]; then _rts=success; else _rts=failure; fi
+		log INFO "destination $_rtd : $_rts (code $_rtrc)"
+		[ "$_rtrc" -ne 0 ] && [ "$_rtfirst" -eq 0 ] && _rtfirst=$_rtrc
+		if [ "$DRY_RUN" -eq 0 ]; then
+			status_write "$_rtjob" "target_$_rti=$_rtd:$_rtp" "target_${_rti}_status=$_rts" \
+				"target_${_rti}_rc=$_rtrc" "target_${_rti}_end=$(now_iso)"
+		fi
+	done 3<<EOF
+$_rtlist
+EOF
+	[ "$DRY_RUN" -eq 0 ] && status_write "$_rtjob" "targets=$_rtn"
+	job_load "$_rtjob"
+	ATTEMPTS=$_rtatt
+	return "$_rtfirst"
+}
+
 # --- Hooks (SPEC §11) -------------------------------------------------------------
 # run_hook success|failure code durée [test] : la commande reçoit les variables
 # VAULTSYNC_JOB, _STATUS, _EXIT_CODE, _LOG, _DURATION, _ATTEMPTS, _TEST.
@@ -262,7 +300,7 @@ run_job() {
 	RUN_LOG=$LOG_DIR/jobs/$1/$(date '+%Y%m%d-%H%M%S')-$$$_suffix.log
 	_start=$(now_epoch)
 	_start_iso=$(now_iso)
-	log INFO "début : protocole=$J_protocol hote=$J_host mode=$J_mode dry_run=$DRY_RUN log=$RUN_LOG"
+	log INFO "début : ${J_destinations:+destinations=$J_destinations }${J_protocol:+protocole=$J_protocol hote=$J_host }mode=$J_mode dry_run=$DRY_RUN log=$RUN_LOG"
 
 	_rc=$E_OK
 	if [ "$DRY_RUN" -eq 0 ]; then
@@ -275,7 +313,7 @@ run_job() {
 		if [ "$DRY_RUN" -eq 0 ] && [ "$J_job_timeout" -gt 0 ]; then
 			watchdog_start "$J_job_timeout"
 		fi
-		job_execute
+		run_targets
 		_rc=$?
 		watchdog_stop
 	fi

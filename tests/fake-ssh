@@ -5,6 +5,8 @@
 #   FAKESSH_FAILS_FILE=f      f contient N : les N prochains appels échouent
 #                             (« Connection refused »), puis tout fonctionne
 #   FAKESSH_SLEEP=n           attend n secondes avant d'exécuter
+#   FAKESSH_ARGS_LOG=f        ajoute les arguments reçus à f
+[ -n "${FAKESSH_ARGS_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKESSH_ARGS_LOG"
 while [ $# -gt 0 ]; do
 	case $1 in
 	-o | -p | -i | -l) shift 2 ;;

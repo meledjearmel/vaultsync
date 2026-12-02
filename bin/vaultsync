@@ -67,6 +67,8 @@ fi
 . "$LIB_DIR/setup.sh"
 # shellcheck source=lib/vaultsync/web.sh
 . "$LIB_DIR/web.sh"
+# shellcheck source=lib/vaultsync/dest.sh
+. "$LIB_DIR/dest.sh"
 
 usage() {
 	cat <<EOF
@@ -75,6 +77,8 @@ Usage : $PROG [options] <commande> [arguments]
 Commandes :
   setup                 assistant interactif (création / modification d'un job)
   keygen <job>          génère une clé SSH, la déploie (ssh-copy-id) et l'enregistre
+  dest list|show|add|rm|test|keygen [nom]
+                        destinations nommées (serveur, compte, clé d'hôte)
   install [-f] [job]    dry-run puis installe la tâche cron du job (ou de tous
                         les jobs actifs) ; -f installe même si le dry-run échoue
   uninstall [job]       retire les lignes cron marquées par $PROG
@@ -143,6 +147,7 @@ main() {
 	install) cmd_install "$@" ;;
 	uninstall) cmd_uninstall "$@" ;;
 	deps) cmd_deps "$@" ;;
+	dest) cmd_dest "$@" ;;
 	web) cmd_web "$@" ;;
 	enable | disable)
 		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"

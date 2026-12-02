@@ -84,3 +84,32 @@ source=/var/mail
 destination=mails
 mode=incremental
 schedule=hourly 10
+
+# --- Destinations nommées ----------------------------------------------------
+# Un serveur déclaré une fois (vaultsync dest add NOM), utilisé par plusieurs
+# jobs, chacun dans son dossier. Mot de passe éventuel : secrets/NOM (600).
+# host_key : clé du serveur vérifiée à chaque connexion (ssh, sftp).
+
+[dest:nas]
+protocol=sftp
+host=nas.example.lan
+user=backup
+ssh_key=/home/vaultsync/.ssh/vaultsync_ed25519
+host_key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+
+[dest:externe]
+protocol=ssh
+host=backup.example.com
+user=vaultsync
+host_key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+# le serveur externe ne reçoit que des archives chiffrées
+encrypt=gpg
+gpg_recipient=backup@example.com
+
+# forme : destination:dossier[:mode] ; dans le mode, « + » sépare les parties
+[intranet]
+source=/srv/intranet
+destinations=nas:/sauvegardes/intranet, externe:/intranet:archive@sun
+mode=incremental
+schedule=daily 03:00
+retention_days=30

@@ -45,17 +45,18 @@ config_dump() {
 
 # Contrôle syntaxique : sections, clés connues, doublons
 config_syntax_check() {
-	awk -v jk="$JOB_KEYS" -v gk="$GLOBAL_KEYS" -v f="$CONFIG_FILE" '
+	awk -v jk="$JOB_KEYS" -v gk="$GLOBAL_KEYS" -v dk="$DEST_KEYS" -v f="$CONFIG_FILE" '
 	function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 	function err(m) { printf "%s:%d: %s\n", f, NR, m > "/dev/stderr"; n++ }
 	BEGIN {
 		c = split(jk, a, /[ \t\n]+/); for (i = 1; i <= c; i++) if (a[i] != "") J[a[i]] = 1
 		c = split(gk, a, /[ \t\n]+/); for (i = 1; i <= c; i++) if (a[i] != "") G[a[i]] = 1
+		c = split(dk, a, /[ \t\n]+/); for (i = 1; i <= c; i++) if (a[i] != "") D[a[i]] = 1
 	}
 	{ sub(/\r$/, "") }
 	/^[ \t]*([#;]|$)/ { next }
 	/^[ \t]*\[/ {
-		if ($0 !~ /^[ \t]*\[[A-Za-z0-9_-]+\][ \t]*$/) { err("section invalide (lettres, chiffres, _ et - uniquement)"); cur = "!"; next }
+		if ($0 !~ /^[ \t]*\[(dest:)?[A-Za-z0-9_-]+\][ \t]*$/) { err("section invalide (lettres, chiffres, _ et - uniquement ; dest:NOM pour une destination)"); cur = "!"; next }
 		s = $0; sub(/^[ \t]*\[/, "", s); sub(/\][ \t]*$/, "", s)
 		if (length(s) > 64) err("nom de section trop long")
 		if (s in seen) err("section [" s "] en double")
@@ -68,6 +69,7 @@ config_syntax_check() {
 		if (cur == "") { err("clé \"" k "\" hors de toute section"); next }
 		if (cur == "!") next
 		if (cur == "global") { if (!(k in G)) err("clé globale inconnue : " k) }
+		else if (cur ~ /^dest:/) { if (!(k in D)) err("clé inconnue dans [" cur "] : " k) }
 		else if (!(k in J)) err("clé inconnue dans [" cur "] : " k)
 		if ((cur SUBSEP k) in ks) err("clé \"" k "\" en double dans [" cur "]")
 		ks[cur SUBSEP k] = 1
@@ -109,7 +111,8 @@ job_load() {
 	J_retention_days=0; J_delete=no; J_exclude=''; J_gpg=no; J_gpg_recipient=''
 	J_ssh_key=''; J_secrets_file=''; J_on_success=''; J_on_failure=''
 	J_retries=3; J_retry_delay=300; J_retry_backoff=no; J_job_timeout=0; J_min_free_mb=100
-	J_smb_share=""; J_smb_mount=""; J_tls_verify=yes
+	J_smb_share=""; J_smb_mount=""; J_tls_verify=yes; J_destinations=''
+	D_name=''; D_host_key=''; D_allow_insecure=no; D_encrypt=no; D_gpg_recipient=''
 	config_jobs | grep -qx -- "$1" || return 1
 	while IFS= read -r _l; do
 		[ -n "$_l" ] || continue
@@ -141,6 +144,7 @@ job_load() {
 		smb_share) J_smb_share=$_v ;;
 		smb_mount) J_smb_mount=$_v ;;
 		tls_verify) J_tls_verify=$_v ;;
+		destinations) J_destinations=$_v ;;
 		esac
 	done <<EOF
 $(config_dump "$1")
@@ -156,58 +160,19 @@ job_validate() { # suppose job_load déjà fait
 	CUR_JOB=$J_name
 	VALID_ERRS=0
 	is_bool "$J_enabled" || verr "enabled doit valoir yes ou no"
-	case $J_protocol in
-	ssh | sftp | smb | ftp | ftps) ;;
-	'') verr "protocol manquant (ssh, sftp, smb, ftp, ftps)" ;;
-	*) verr "protocol inconnu : $J_protocol" ;;
-	esac
-	# smb monté (smb_mount) : ni hôte ni utilisateur, la destination est locale
-	if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
-		case $J_host in
-		'') verr "host manquant" ;;
-		-* | *[!A-Za-z0-9._:-]*) verr "host invalide : $J_host" ;;
-		esac
-		case $J_user in
-		'') verr "user manquant" ;;
-		-* | *[!A-Za-z0-9._@-]*) verr "user invalide : $J_user" ;;
-		esac
-	fi
-	case $J_protocol in
-	ftp | ftps)
-		[ -n "$J_secrets_file" ] || verr "$J_protocol exige secrets_file (password=...)"
-		;;
-	smb)
-		if [ -n "$J_smb_mount" ]; then
-			case $J_smb_mount in /*) ;; *) verr "smb_mount doit être un chemin absolu" ;; esac
-		else
-			case $J_smb_share in
-			'') verr "smb exige smb_share (nom du partage) ou smb_mount (partage monté)" ;;
-			*[!A-Za-z0-9._\$-]*) verr "smb_share invalide : $J_smb_share" ;;
-			esac
-			[ -n "$J_secrets_file" ] || verr "smb (smbclient) exige secrets_file (password=..., domain=...)"
-			case ",$J_mode" in
-			*,incremental*) verr "mode incremental impossible avec smbclient : utilisez smb_mount" ;;
-			esac
-			case "$J_source$J_destination" in
-			*'"'* | *';'*) verr "guillemet ou ; interdits dans source et destination avec smbclient" ;;
-			esac
-		fi
-		;;
-	esac
-	is_bool "$J_tls_verify" || verr "tls_verify doit valoir yes ou no"
-	if [ -n "$J_port" ]; then
-		{ is_uint "$J_port" && [ "$J_port" -ge 1 ] && [ "$J_port" -le 65535 ]; } || verr "port invalide : $J_port"
-	fi
 	case $J_source in
 	'') verr "source manquante" ;;
 	/*) ;;
 	*) verr "source doit être un chemin absolu" ;;
 	esac
-	case $J_destination in
-	'') verr "destination manquante" ;;
-	/ | . | .. | -* | ../* | */../* | */.. | */) verr "destination refusée (racine, .., ou / final) : $J_destination" ;;
-	esac
-	mode_spec_valid "$J_mode" || verr "mode invalide : $J_mode (ex. incremental@mon-sat,archive@sun)"
+	if [ -n "$J_destinations" ]; then
+		# connexions décrites par les sections [dest:NOM] (dest.sh)
+		mode_spec_valid "$J_mode" || verr "mode invalide : $J_mode (ex. incremental@mon-sat,archive@sun)"
+		targets_validate
+	else
+		conn_validate
+		path_mode_validate
+	fi
 	if [ -n "$J_schedule" ]; then
 		schedule_to_cron "$J_schedule" >/dev/null || verr "schedule invalide : $J_schedule"
 	fi
@@ -217,10 +182,6 @@ job_validate() { # suppose job_load déjà fait
 	if is_true "$J_gpg" && [ -z "$J_gpg_recipient" ]; then
 		verr "gpg=yes exige gpg_recipient"
 	fi
-	case $J_ssh_key in *[[:space:]]*) verr "ssh_key ne doit pas contenir d'espace" ;; esac
-	for _p in "$J_ssh_key" "$J_secrets_file"; do
-		case $_p in '' | /*) ;; *) verr "chemin non absolu : $_p" ;; esac
-	done
 	is_uint "$J_retries" || verr "retries doit être un entier"
 	is_uint "$J_retry_delay" || verr "retry_delay doit être un entier (secondes)"
 	is_bool "$J_retry_backoff" || verr "retry_backoff doit valoir yes ou no"
@@ -256,10 +217,14 @@ config_require_valid() {
 	global_load
 	global_validate || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
 	_bad=0
+	for _d in $(config_dests); do
+		dest_validate "$_d" || _bad=1
+	done
 	for _j in $(config_jobs); do
 		job_load "$_j"
 		job_validate || _bad=1
 	done
+	targets_overlap_check || _bad=1
 	[ "$_bad" -eq 0 ] || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
 }
 
@@ -282,31 +247,39 @@ job_block() { # section [J_name] à partir des variables J_*
 	return 0
 }
 
-# Remplace (ou ajoute) la section du job, après validation du fichier complet
+# Copie de la configuration sans la section donnée ; les commentaires placés
+# juste avant la section suivante lui appartiennent et sont conservés
+config_without_section() { # section
+	awk -v s="$1" '
+		/^[ \t]*\[/ {
+			t = $0; sub(/^[ \t]*\[/, "", t); sub(/\][ \t]*$/, "", t)
+			if (skip) printf "%s", buf
+			buf = ""; skip = (t == s)
+		}
+		skip && /^[ \t]*([#;]|$)/ { buf = buf $0 "\n"; next }
+		skip { buf = ""; next }
+		{ print }' "$CONFIG_FILE" | awk 'NF { for (; blank > 0; blank--) print ""; print; next } { blank++ }'
+}
+
 config_put_job() { # fichier_bloc
+	config_put_section "$J_name" "$1" "job_load $J_name && job_validate && targets_overlap_check"
+}
+
+# Remplace (ou ajoute) une section, après validation du fichier complet
+config_put_section() { # section fichier_bloc commande_de_validation
 	_cdir=$(dirname -- "$CONFIG_FILE")
 	mkdir -p "$_cdir" && chmod 700 "$_cdir" 2>/dev/null
 	_new=$(mktemp "$CONFIG_FILE.XXXXXX") || die "$E_GENERIC" "mktemp impossible dans $_cdir"
 	if [ -f "$CONFIG_FILE" ]; then
-		# retire la section du job ; les commentaires placés juste avant la
-		# section suivante lui appartiennent et sont conservés
-		awk -v s="$J_name" '
-			/^[ \t]*\[/ {
-				t = $0; sub(/^[ \t]*\[/, "", t); sub(/\][ \t]*$/, "", t)
-				if (skip) printf "%s", buf
-				buf = ""; skip = (t == s)
-			}
-			skip && /^[ \t]*([#;]|$)/ { buf = buf $0 "\n"; next }
-			skip { buf = ""; next }
-			{ print }' "$CONFIG_FILE" | awk 'NF { for (; blank > 0; blank--) print ""; print; next } { blank++ }' >"$_new"
+		config_without_section "$1" >"$_new"
 		[ -s "$_new" ] && printf '\n' >>"$_new"
 	fi
-	cat "$1" >>"$_new"
+	cat "$2" >>"$_new"
 	chmod 600 "$_new"
 	_saved=$CONFIG_FILE
 	CONFIG_FILE=$_new
 	_valid=1
-	config_syntax_check && job_load "$J_name" && job_validate && _valid=0
+	config_syntax_check && eval "$3" && _valid=0
 	CONFIG_FILE=$_saved
 	if [ "$_valid" -ne 0 ]; then
 		rm -f "$_new"
@@ -315,7 +288,12 @@ config_put_job() { # fichier_bloc
 	mv -f "$_new" "$CONFIG_FILE"
 }
 
-config_set_key() { # job clé valeur
+config_remove_section() { # section
+	_new=$(mktemp "$CONFIG_FILE.XXXXXX") || return 1
+	config_without_section "$1" >"$_new" && chmod 600 "$_new" && mv -f "$_new" "$CONFIG_FILE"
+}
+
+config_set_key() { # section clé valeur
 	_new=$(mktemp "$CONFIG_FILE.XXXXXX") || return 1
 	awk -v s="$1" -v k="$2" -v v="$(cfg_quote "$3")" '
 		function flush() { if (insec && !done) { print k "=" v; done = 1 } }

@@ -16,6 +16,8 @@ backend_setup() {
 	SSH_E="${VAULTSYNC_SSH:-ssh} -o BatchMode=yes -o ConnectTimeout=${VAULTSYNC_NET_TIMEOUT:-20}"
 	[ -n "$J_port" ] && SSH_E="$SSH_E -p $J_port"
 	[ -n "$J_ssh_key" ] && SSH_E="$SSH_E -i $J_ssh_key"
+	SSH_PIN=$(ssh_pin_opts)
+	[ -n "$SSH_PIN" ] && SSH_E="$SSH_E $SSH_PIN"
 	REMOTE="$J_user@$J_host"
 	DEST_PATH=$J_destination
 	case $J_protocol in
@@ -62,7 +64,7 @@ is_mounted() {
 # Classe une erreur : ERR_CODE (code vaultsync) et TRANSIENT (1 = réessayable)
 classify_err() { # code fichier_erreurs
 	TRANSIENT=0
-	if grep -qE 'Permission denied \(|Permission denied, please|Host key verification failed|Authentication failed|Too many authentication failures|Login incorrect|Login failed|NT_STATUS_LOGON_FAILURE|NT_STATUS_ACCESS_DENIED|NT_STATUS_ACCOUNT_' "$2" 2>/dev/null; then
+	if grep -qE 'Permission denied \((publickey|password|keyboard|gssapi|hostbased)|Permission denied, please|Host key verification failed|Authentication failed|Too many authentication failures|Login incorrect|Login failed|NT_STATUS_LOGON_FAILURE|NT_STATUS_ACCESS_DENIED|NT_STATUS_ACCOUNT_' "$2" 2>/dev/null; then
 		ERR_CODE=$E_AUTH
 	elif grep -qE 'No space left on device|Disk quota exceeded|NT_STATUS_DISK_FULL|^55[2] |^452 ' "$2" 2>/dev/null; then
 		ERR_CODE=$E_DISK
