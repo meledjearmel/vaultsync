@@ -9,5 +9,6 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$ROOT:/src:ro" vaultsync-test sh -c '
 	for s in dash bash; do
 		sh /src/tests/run-tests.sh "$s" || rc=1
 		sh /src/tests/transfer-tests.sh "$s" || rc=1
+		sh /src/tests/cron-tests.sh "$s" || rc=1
 	done
 	exit $rc'
