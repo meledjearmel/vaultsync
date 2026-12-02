@@ -1,0 +1,190 @@
+#!/bin/sh
+# Tests de vaultsync.sh. Usage : tests/run-tests.sh [shell]   (défaut : sh)
+# Exemple : tests/run-tests.sh dash ; tests/run-tests.sh bash
+set -u
+
+SHELL_UNDER_TEST=${1:-sh}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT=$ROOT/vaultsync.sh
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+export VAULTSYNC_CONFIG="$TMP/vaultsync.conf"
+export VAULTSYNC_LOG_DIR="$TMP/log"
+export VAULTSYNC_STATE_DIR="$TMP/state"
+export VAULTSYNC_POLL=1
+
+PASS=0
+FAIL=0
+
+vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+
+check() { # description code_attendu commande...
+	_desc=$1; _want=$2; shift 2
+	"$@" >"$TMP/out" 2>&1
+	_got=$?
+	if [ "$_got" -eq "$_want" ]; then
+		PASS=$((PASS + 1))
+	else
+		FAIL=$((FAIL + 1))
+		printf 'ÉCHEC : %s (attendu %s, obtenu %s)\n' "$_desc" "$_want" "$_got"
+		sed 's/^/    | /' "$TMP/out"
+	fi
+}
+
+contains() { # description motif
+	if grep -q -- "$2" "$TMP/out"; then
+		PASS=$((PASS + 1))
+	else
+		FAIL=$((FAIL + 1))
+		printf 'ÉCHEC : %s (motif absent : %s)\n' "$1" "$2"
+		sed 's/^/    | /' "$TMP/out"
+	fi
+}
+
+assert() { # description commande...
+	_desc=$1; shift
+	if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s\n' "$_desc"; fi
+}
+
+write_conf() { cat >"$VAULTSYNC_CONFIG"; chmod 600 "$VAULTSYNC_CONFIG"; }
+
+valid_conf() {
+	write_conf <<EOF
+[global]
+max_parallel=1
+queue_timeout=2
+
+[web]
+protocol=ssh
+host=backup.lan
+user=bk
+source=$TMP
+destination=/srv/bk/web
+mode=incremental@mon-sat,archive@sun
+schedule=daily 02:30
+
+[off]
+enabled=no
+protocol=sftp
+host=10.0.0.2
+user=bk
+source=/var
+destination=bk/off
+schedule=weekly sun 03:05
+EOF
+}
+
+# --- usage ---
+check 'sans argument -> usage' 2 vs
+check 'aide' 0 vs -h
+check 'commande inconnue' 2 vs frobnicate
+check 'run sans job' 2 vs run
+check 'nom de job invalide' 2 vs run '../x'
+
+# --- configuration ---
+check 'config absente' 3 vs list
+valid_conf
+check 'config valide' 0 vs check
+contains 'nombre de jobs' '2 job'
+check 'list' 0 vs list
+contains 'list affiche web' '^web '
+check 'status détaillé' 0 vs status off
+contains 'traduction cron weekly' '5 3 \* \* 0'
+check 'job inconnu' 4 vs run nope
+check 'job désactivé' 5 vs run off
+check 'dry-run d un job désactivé autorisé' 0 vs dry-run off
+
+write_conf <<EOF
+[web]
+protocol=ssh
+foo=bar
+EOF
+check 'clé inconnue' 3 vs check
+contains 'message clé inconnue' 'clé inconnue'
+
+write_conf <<EOF
+[web]
+protocol=gopher
+host=h
+user=u
+source=relative
+destination=/
+mode=weekly
+schedule=daily 25:00
+EOF
+check 'valeurs invalides' 3 vs check
+contains 'protocole' 'protocol inconnu'
+contains 'source relative' 'chemin absolu'
+contains 'destination racine' 'destination refusée'
+contains 'mode' 'mode invalide'
+contains 'schedule' 'schedule invalide'
+
+write_conf <<EOF
+[web]
+protocol=ssh
+[web]
+protocol=ssh
+EOF
+check 'section en double' 3 vs check
+
+write_conf <<EOF
+[global]
+web_bind=0.0.0.0
+EOF
+check 'web_bind 0.0.0.0 refusé' 3 vs check
+
+valid_conf
+chmod 666 "$VAULTSYNC_CONFIG"
+# shellcheck disable=SC2012
+if ls -l "$VAULTSYNC_CONFIG" | cut -c1-10 | grep -q 'w.$'; then
+	check 'config modifiable par tous refusée' 3 vs check
+fi
+chmod 600 "$VAULTSYNC_CONFIG"
+
+# --- exécution, logs, statut ---
+check 'run' 0 vs run web
+check 'statut enregistré' 0 vs status web
+contains 'last_status success' 'last_status *: success'
+assert 'log global présent' test -s "$VAULTSYNC_LOG_DIR/vaultsync.log"
+assert 'log du run présent' test -n "$(find "$VAULTSYNC_LOG_DIR/jobs/web" -name '*.log')"
+assert 'verrous libérés' test -z "$(ls "$VAULTSYNC_STATE_DIR/locks")"
+
+# --- verrous ---
+sleep 30 &
+HOLDER=$!
+mkdir -p "$VAULTSYNC_STATE_DIR/locks/job.web"
+echo "$HOLDER" >"$VAULTSYNC_STATE_DIR/locks/job.web/pid"
+check 'verrou du job tenu -> code 6' 6 vs run web
+rm -rf "$VAULTSYNC_STATE_DIR/locks/job.web"
+
+mkdir -p "$VAULTSYNC_STATE_DIR/locks/global.1"
+echo "$HOLDER" >"$VAULTSYNC_STATE_DIR/locks/global.1/pid"
+check 'verrou global tenu -> attente puis code 7' 7 vs run web
+assert 'attente journalisée' grep -q 'en attente du verrou global' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+rm -rf "$VAULTSYNC_STATE_DIR/locks/global.1"
+kill "$HOLDER" 2>/dev/null
+
+mkdir -p "$VAULTSYNC_STATE_DIR/locks/job.web"
+echo 999999 >"$VAULTSYNC_STATE_DIR/locks/job.web/pid"
+check 'verrou orphelin repris' 0 vs run web
+
+# --- rotation du log global ---
+write_conf <<EOF
+[global]
+log_max_kb=1
+log_keep=2
+[web]
+protocol=ssh
+host=h
+user=u
+source=$TMP
+destination=d
+EOF
+i=0
+while [ $i -lt 15 ]; do vs -q run web >/dev/null 2>&1; i=$((i + 1)); done
+assert 'rotation : .1 créé' test -f "$VAULTSYNC_LOG_DIR/vaultsync.log.1"
+assert 'rotation : log_keep=2 respecté' test ! -f "$VAULTSYNC_LOG_DIR/vaultsync.log.3"
+
+printf '%s : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

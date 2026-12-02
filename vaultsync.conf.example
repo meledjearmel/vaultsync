@@ -1,0 +1,35 @@
+# vaultsync : exemple de configuration
+# Emplacement : ~/.config/vaultsync/vaultsync.conf (ou /etc/vaultsync/ en root)
+# Format : sections [global] et [nom_du_job], lignes cle=valeur.
+# Les commentaires (# ou ;) ne sont admis qu'en début de ligne.
+# Le fichier ne doit pas être modifiable par le groupe ou les autres (chmod 600).
+
+[global]
+max_parallel=1
+queue_timeout=7200
+log_max_kb=1024
+log_keep=5
+log_retention_days=30
+web_bind=127.0.0.1
+web_port=8765
+
+[site-web]
+enabled=yes
+protocol=ssh
+host=backup.example.lan
+user=backup-sync
+port=22
+source=/var/www
+destination=/srv/backups/site-web
+# incrémental du lundi au samedi, archive complète le dimanche
+mode=incremental@mon-sat,archive@sun
+# hourly [MM] | daily HH:MM | weekly JOUR HH:MM | monthly JJ HH:MM | cron * * * * *
+schedule=daily 02:30
+retention_days=14
+delete=no
+gpg=no
+retries=3
+retry_delay=300
+retry_backoff=yes
+job_timeout=14400
+on_failure=/usr/local/bin/alerte.sh
