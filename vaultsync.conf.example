@@ -61,7 +61,7 @@ secrets_file=/home/vaultsync/.config/vaultsync/ftp.secret
 tls_verify=yes
 source=/srv/photos
 destination=photos
-mode=full@sun,archive@1
+mode=full
 schedule=weekly sun 04:00
 
 # SMB par smbclient : modes full et archive uniquement
