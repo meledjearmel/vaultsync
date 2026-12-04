@@ -625,3 +625,7 @@ Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh`
 - Les sauvegardes prévues pendant que la machine est éteinte ne sont pas rattrapées.
 
 Le cahier des charges complet est dans [SPEC.md](SPEC.md).
+
+## Licence
+
+[MIT](LICENSE)
