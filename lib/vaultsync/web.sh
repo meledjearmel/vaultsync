@@ -28,7 +28,7 @@ web_static() {
 	_tmp=$WEB_STATIC.tmp.$$
 	{
 		printf '<!DOCTYPE html>\n<html lang="fr"><head><meta charset="utf-8"><title>%s</title>\n' "$PROG"
-		printf '<style>body{font-family:sans-serif;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}.failure{color:#b00}.success{color:#070}pre{background:#f4f4f4;padding:8px;overflow:auto}</style>\n'
+		printf '<style>:root{color-scheme:light dark}body{font:15px/1.5 system-ui,sans-serif;max-width:72rem;margin:2rem auto;padding:0 1rem}table{border-collapse:collapse;width:100%%}td,th{border-bottom:1px solid #8884;padding:.6rem .75rem;text-align:left}th{font-weight:600;opacity:.7}.failure{color:#d64545;font-weight:600}.success{color:#2f9e6c;font-weight:600}pre{background:#12161d;color:#d9dee7;padding:1rem;border-radius:.5rem;overflow:auto}</style>\n'
 		printf '</head><body><h1>%s : état des jobs</h1>\n<p>Page statique générée le %s (python3 absent : pas de pilotage).</p>\n' "$PROG" "$(now_iso)"
 		printf '<table><tr><th>Job</th><th>Actif</th><th>Protocole</th><th>Planification</th><th>Dernière exécution</th><th>Résultat</th><th>Code</th><th>Cron</th><th>En cours</th></tr>\n'
 		cmd_list --porcelain 2>/dev/null | html_escape | awk -F '\t' '{

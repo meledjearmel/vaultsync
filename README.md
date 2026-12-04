@@ -10,6 +10,11 @@ Sauvegardes planifiées d'un serveur vers un autre (SSH, SFTP, FTP/FTPS, SMB), �
 - **Assistant interactif** pour créer les jobs sans écrire la configuration à la main, avec génération de clé SSH.
 - **Page web** (facultative) pour suivre et piloter les sauvegardes.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/accueil-sombre.png">
+  <img src="docs/images/accueil-clair.png" alt="Accueil de la page web : état général, puis chaque sauvegarde avec sa planification et son dernier résultat">
+</picture>
+
 Sommaire : [Installation](#installation) · [Premier job en 5 minutes](#premier-job-en-5-minutes) · [Usage courant](#usage-courant) · [Plusieurs destinations](#plusieurs-destinations) · [Recettes](#recettes) · [Restaurer](#restaurer-une-sauvegarde) · [Configuration](#référence-de-la-configuration) · [Commandes](#référence-des-commandes) · [Page web](#page-web) · [Dépannage](#dépannage) · [Développement](#développement)
 
 ---
@@ -528,6 +533,20 @@ Elle permet de :
 - lancer un job ou un dry-run, tester une alerte ;
 - activer ou suspendre un job, installer ou retirer sa tâche cron (avec aperçu de la ligne, puis confirmation).
 
+La page d'un job, avec le résultat de chaque destination :
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/job-sombre.png">
+  <img src="docs/images/job-clair.png" alt="Page d'un job : destinations, exécutions récentes, paramètres et gestion">
+</picture>
+
+Les serveurs de destination :
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/destinations-sombre.png">
+  <img src="docs/images/destinations-clair.png" alt="Page Destinations : serveur, jobs liés, chiffrement et empreinte de chaque destination">
+</picture>
+
 **Accès depuis un autre poste** : par défaut, la page n'écoute que sur la machine elle-même. Deux solutions :
 - **tunnel SSH** (recommandé, rien à ouvrir) : `ssh -L 8765:127.0.0.1:8765 serveur`, puis ouvre `http://127.0.0.1:8765/` sur ton poste ;
 - **réseau local** : mets l'adresse IP de la machine dans `web_bind` (`0.0.0.0` est refusé). La page n'a pas de HTTPS : sur un réseau qui n'est pas de confiance, place-la derrière un reverse proxy TLS.
@@ -584,7 +603,7 @@ lib/vaultsync/
   web.sh                    page web : démarrage, comptes, page statique, boot
 share/vaultsync/web/
   server.py                 serveur web (bibliothèque standard Python uniquement)
-  style.css                 design (utilitaires façon Tailwind, servi localement :
+  style.css                 design clair et sombre (servi localement :
                             aucun CDN, aucun JavaScript, CSP style-src 'self')
 install.sh                  installation / désinstallation
 tests/                      suites de tests

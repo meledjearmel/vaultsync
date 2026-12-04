@@ -1,5 +1,5 @@
 # vaultsync-web : serveur de consultation et de pilotage (lancé par vaultsync web start)
-import hashlib, hmac, html, http.server, os, re, secrets, subprocess, threading, time, urllib.parse
+import datetime, hashlib, hmac, html, http.server, os, re, secrets, subprocess, threading, time, urllib.parse
 
 SCRIPT = os.environ["VS_SCRIPT"]
 CONFIG = os.environ["VS_CONFIG"]
@@ -29,7 +29,7 @@ SECRET_RE = re.compile(r"((?:pass(?:word)?|pwd|token|secret|api[_-]?key)\s*[=:]\
 sessions, fails, lock = {}, {}, threading.Lock()
 # sous-commandes lancées sans terminal : aucune question (ex. proposition de clé SSH)
 ENV = dict(os.environ, VAULTSYNC_NONINTERACTIVE="1")
-# Feuille de style (utilitaires Tailwind, voir style.css) : copiée à côté de
+# Feuille de style (voir style.css) : copiée à côté de
 # server.py par « vaultsync web start » ; repli minimal si elle manque.
 try:
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "style.css"), encoding="utf-8") as _f:
@@ -38,19 +38,21 @@ except OSError:
     CSS = "body{font-family:system-ui,sans-serif;margin:1em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px}"
 
 BADGES = {
-    # valeur -> classes de la pastille
-    "success": "bg-emerald-100 text-emerald-800", "oui": "bg-emerald-100 text-emerald-800",
-    "failure": "bg-red-100 text-red-800", "non": "bg-slate-100 text-slate-600",
-    "multi": "bg-sky-100 text-sky-800", "-": "bg-slate-100 text-slate-500",
+    # valeur -> (variante, libellé)
+    "success": ("ok", "réussi"), "failure": ("bad", "échec"), "running": ("run", "en cours"),
+    "oui": ("ok", "oui"), "non": ("idle", "non"), "-": ("idle", "jamais lancé"),
 }
-BTN = {
-    "primary": "bg-sky-600 text-white hover:bg-sky-700",
-    "secondary": "bg-white text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50",
-    "danger": "bg-red-600 text-white hover:bg-red-700",
+# tracés 24x24, dessinés en ligne (la CSP interdit toute image)
+ICONS = {
+    "jobs": '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/>',
+    "dests": '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+    "logs": '<path d="M5 6h14M5 12h14M5 18h8"/>',
+    "logout": '<path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/>',
+    "brand": '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/><path d="M12 3.5V9M19.4 16.2 14.6 13.5M4.6 16.2l4.8-2.7"/>',
 }
-TABLE = "w-full text-sm text-left"
-THEAD = "bg-slate-50 text-xs uppercase tracking-wide text-slate-500"
-TH, TD = "px-4 py-3 font-semibold whitespace-nowrap", "px-4 py-3 whitespace-nowrap"
+PROTOCOLS = {"ssh": "SSH", "sftp": "SFTP", "ftp": "FTP", "ftps": "FTPS", "smb": "SMB"}
+DAYS = {"mon": "lundi", "tue": "mardi", "wed": "mercredi", "thu": "jeudi", "fri": "vendredi", "sat": "samedi", "sun": "dimanche",
+        "1": "lundi", "2": "mardi", "3": "mercredi", "4": "jeudi", "5": "vendredi", "6": "samedi", "7": "dimanche"}
 
 
 def vs(args, timeout=900):
@@ -88,45 +90,86 @@ def esc(s):
 
 
 # --- composants (le contenu est échappé ici ; les arguments *_html sont du HTML déjà sûr) ---
+def icon(name):
+    return ('<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">%s</svg>' % ICONS[name])
+
+
 def badge(value, label=None):
-    cls = BADGES.get(value, "bg-slate-100 text-slate-600")
-    return ('<span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium %s">%s</span>'
-            % (cls, esc(value if label is None else label)))
+    variant, text = BADGES.get(value, ("idle", value))
+    return '<span class="badge badge-%s">%s</span>' % (variant, esc(text if label is None else label))
+
+
+def state(j):
+    return "running" if j["running"] == "oui" else j["last_status"]
 
 
 def btn_class(kind="secondary"):
-    return "inline-flex items-center rounded-lg px-3 py-1.5 text-sm font-medium shadow-sm transition " + BTN[kind]
+    return "btn btn-" + kind
+
+
+def ago(value):
+    """Date ISO -> « il y a 3 h », date exacte au survol."""
+    try:
+        t = datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S%z")
+    except ValueError:
+        return esc("" if value == "-" else value)
+    s = max(0, int(time.time() - t.timestamp()))
+    if s < 60:
+        text = "à l'instant"
+    elif s < 3600:
+        text = "il y a %d min" % (s // 60)
+    elif s < 86400:
+        text = "il y a %d h" % (s // 3600)
+    else:
+        text = "il y a %d j" % (s // 86400)
+    return '<time datetime="%s" title="%s">%s</time>' % (esc(value), esc(t.strftime("%d/%m/%Y à %H:%M:%S")), esc(text))
+
+
+def schedule_text(s):
+    """« weekly sun 03:00 » -> « Chaque dimanche à 03:00 » ; texte d'origine si la forme est inconnue."""
+    w = s.split()
+    if s == "-":
+        return "Pas de planification"
+    if w[0] == "hourly":
+        return "Chaque heure" + (", à la minute %s" % w[1] if len(w) > 1 else "")
+    if w[0] == "daily" and len(w) == 2:
+        return "Chaque jour à %s" % w[1]
+    if w[0] == "weekly" and len(w) == 3 and w[1] in DAYS:
+        return "Chaque %s à %s" % (DAYS[w[1]], w[2])
+    if w[0] == "monthly" and len(w) == 3:
+        return "Le %s du mois à %s" % (w[1], w[2])
+    return s
+
+
+def log_name(f):
+    """20261202-185454-12.log -> date lisible."""
+    m = re.match(r"(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-\d+(?:\.([a-z-]+))?\.log$", f)
+    if not m:
+        return f
+    y, mo, d, h, mi, s, kind = m.groups()
+    return "%s/%s/%s à %s:%s:%s%s" % (d, mo, y, h, mi, s, " (%s)" % kind if kind else "")
 
 
 def card(title, body_html, extra_html=""):
-    head = ('<div class="flex items-center justify-between gap-2 px-4 py-3 bg-slate-50">'
-            '<h2 class="text-base font-semibold text-slate-900">%s</h2>%s</div>' % (esc(title), extra_html)) if title else ""
-    return '<section class="bg-white rounded-xl shadow-sm ring-1 ring-slate-200 overflow-hidden">%s%s</section>' % (head, body_html)
-
-
-def table(headers, rows_html, empty):
-    th = "".join('<th class="%s">%s</th>' % (TH, esc(h)) for h in headers)
-    body = rows_html or '<tr><td class="%s text-slate-500" colspan="%d">%s</td></tr>' % (TD, len(headers), esc(empty))
-    return ('<div class="overflow-x-auto"><table class="%s"><thead class="%s"><tr>%s</tr></thead>'
-            '<tbody class="divide-y divide-slate-100">%s</tbody></table></div>' % (TABLE, THEAD, th, body))
-
-
-def td(content_html, extra=""):
-    return '<td class="%s %s">%s</td>' % (TD, extra, content_html)
+    head = '<div class="card-head"><h2>%s</h2>%s</div>' % (esc(title), extra_html) if title else ""
+    return '<section class="card">%s%s</section>' % (head, body_html)
 
 
 def link(href, text):
-    return '<a class="font-medium text-sky-700 hover:underline" href="%s">%s</a>' % (esc(href), esc(text))
+    return '<a class="link" href="%s">%s</a>' % (esc(href), esc(text))
 
 
 def pre(text):
-    return ('<pre class="font-mono text-xs bg-slate-900 text-slate-100 p-4 overflow-auto max-h-96 whitespace-pre-wrap break-all">%s</pre>'
-            % esc(text))
+    lines = []
+    for l in text.splitlines():
+        cls = "log-error" if "[ERROR]" in l else "log-warn" if "[WARN]" in l else ""
+        lines.append('<span class="%s">%s</span>' % (cls, esc(l)) if cls else esc(l))
+    return '<pre class="log" tabindex="0">%s</pre>' % ("\n".join(lines) or "Rien à afficher.")
 
 
 def result_box(ok, text):
-    cls = "bg-emerald-50 text-emerald-800 ring-emerald-200" if ok else "bg-red-50 text-red-800 ring-red-200"
-    return '<p class="rounded-lg px-4 py-3 text-sm font-medium ring-1 %s">%s</p>' % (cls, esc(text))
+    return '<p class="notice notice-%s" role="status">%s</p>' % ("ok" if ok else "bad", esc(text))
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -156,32 +199,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def redirect(self, to, headers=()):
         self.send(303, "", headers=[("Location", to)] + list(headers))
 
-    def page(self, title, body, sess=None, code=200, subtitle_html=""):
-        nav = ""
+    def page(self, title, body, sess=None, code=200, subtitle_html="", actions_html=""):
+        brand = '<a href="/" class="brand">%s vaultsync</a>' % icon("brand")
+        side = ""
         if sess:
             cur = urllib.parse.urlsplit(self.path).path
-            items = (("/", "Jobs"), ("/dests", "Destinations"), ("/logs", "Log global"))
-            links = "".join(
-                '<a class="rounded-md px-3 py-2 text-sm font-medium transition %s" href="%s">%s</a>'
-                % ("bg-slate-800 text-white" if cur == href or (href == "/" and cur == "/job") else "text-slate-300 hover:bg-slate-800 hover:text-white",
-                   href, label) for href, label in items)
-            nav = ('<nav class="flex flex-wrap items-center gap-1">%s</nav>'
-                   '<form class="inline" method="post" action="/logout">%s'
-                   '<button class="rounded-md px-3 py-2 text-sm font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white">'
-                   'Déconnexion <span class="hidden sm:inline">(%s)</span></button></form>'
-                   % (links, self.csrf_field(sess), esc(sess["user"])))
+            cur = {"/job": "/", "/log": "/", "/action": "/", "/dest-test": "/dests"}.get(cur, cur)
+            links = "".join('<a class="nav-link" href="%s"%s>%s%s</a>' % (href, ' aria-current="page"' if cur == href else "", icon(ic), label)
+                            for href, ic, label in (("/", "jobs", "Jobs"), ("/dests", "dests", "Destinations"), ("/logs", "logs", "Journal")))
+            side = ('<aside class="side">%s<nav class="nav">%s</nav><form class="side-foot" method="post" action="/logout">%s'
+                    '<span class="side-user">%s</span><button class="nav-link">%sDéconnexion</button></form></aside>'
+                    % (brand, links, self.csrf_field(sess), esc(sess["user"]), icon("logout")))
         self.send(code,
                   '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">'
-                  '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                  '<title>vaultsync : %s</title><link rel="stylesheet" href="/style.css"></head>'
-                  '<body class="min-h-screen bg-slate-50 text-slate-800 antialiased">'
-                  '<header class="bg-slate-900 shadow"><div class="max-w-6xl mx-auto px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3">'
-                  '<a href="/" class="flex items-center gap-2 text-lg font-semibold tracking-tight text-white">'
-                  '<span class="inline-flex items-center justify-center rounded-lg bg-sky-600 px-2 text-sm font-bold">vs</span>vaultsync</a>%s'
-                  '</div></header>'
-                  '<main class="max-w-6xl mx-auto px-4 md:px-6 py-6 space-y-6">'
-                  '<div><h1 class="text-2xl font-bold tracking-tight text-slate-900">%s</h1>%s</div>%s</main></body></html>'
-                  % (esc(title), nav, esc(title), subtitle_html, body))
+                  '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">'
+                  '<title>%s - vaultsync</title><link rel="stylesheet" href="/style.css"></head><body class="%s">%s<main class="main">%s'
+                  '<div class="page-head"><div class="min-w-0"><h1>%s</h1>%s</div>%s</div>%s</main></body></html>'
+                  % (esc(title), "app" if sess else "guest", side, "" if sess else brand, esc(title), subtitle_html,
+                     '<div class="flex flex-wrap gap-2">%s</div>' % actions_html if actions_html else "", body))
 
     def csrf_field(self, sess):
         return '<input type="hidden" name="csrf" value="%s">' % esc(sess["csrf"])
@@ -236,36 +271,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.page("Introuvable", "<p>Page inconnue.</p>", sess, 404)
 
     def login_page(self, msg="", code=200):
-        field = ('<label class="block"><span class="text-sm font-medium text-slate-700">%s</span>'
-                 '<input class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none" %s required></label>')
+        field = '<label class="field"><span>%s</span><input class="input" %s required></label>'
         self.page("Connexion",
-                  '<div class="max-w-sm space-y-4">%s<form class="bg-white rounded-xl shadow-sm ring-1 ring-slate-200 p-6 space-y-4" method="post" action="/login">'
-                  '%s%s<button class="%s w-full justify-center">Se connecter</button></form></div>'
+                  '%s<form class="card stack p-6" method="post" action="/login">%s%s<button class="%s">Se connecter</button></form>'
                   % (result_box(False, msg) if msg else "",
-                     field % ("Identifiant", 'name="user" autocomplete="username"'),
+                     field % ("Identifiant", 'name="user" autocomplete="username" autofocus'),
                      field % ("Mot de passe", 'name="password" type="password" autocomplete="current-password"'),
                      btn_class("primary")), code=code)
 
     def dashboard(self, sess):
-        js = jobs()
-        stats = (("Jobs", len(js), "text-slate-900"),
-                 ("Dernier passage réussi", sum(j["last_status"] == "success" for j in js), "text-emerald-700"),
-                 ("En échec", sum(j["last_status"] == "failure" for j in js), "text-red-700"),
-                 ("En cours", sum(j["running"] == "oui" for j in js), "text-sky-700"))
-        cards = "".join(
-            '<div class="bg-white rounded-xl shadow-sm ring-1 ring-slate-200 p-4"><p class="text-sm text-slate-500">%s</p>'
-            '<p class="mt-1 text-3xl font-semibold tracking-tight %s">%d</p></div>' % (esc(label), cls, n)
-            for label, n, cls in stats)
+        js = sorted(jobs(), key=lambda j: state(j) != "failure")  # les échecs d'abord
+        count = {k: sum(state(j) == k for j in js) for k in ("success", "failure", "running", "-")}
+        if not js:
+            title = "Aucune sauvegarde configurée"
+        elif count["failure"]:
+            title = "%d sauvegarde%s en échec" % (count["failure"], "s" if count["failure"] > 1 else "")
+        elif count["success"] == len(js):
+            title = "Toutes les sauvegardes ont réussi"
+        else:
+            title = "Aucune sauvegarde en échec"
+        targets = {}  # job -> noms de ses destinations
+        for d in self.dests() if any(j["protocol"] == "multi" for j in js) else []:
+            for n in d["jobs"].split(","):
+                targets.setdefault(n, []).append(d["name"])
+        # une case par job, cliquable
+        bar = "".join('<a class="seg seg-%s" href="/job?name=%s" title="%s" aria-label="%s"></a>'
+                      % (BADGES.get(state(j), ("idle",))[0], esc(j["name"]), esc(j["name"]), esc(j["name"])) for j in js)
+        legend = "".join('<li><span class="dot dot-%s"></span>%s <strong>%d</strong></li>' % (v, l, count[k]) for k, v, l in (
+            ("failure", "bad", "En échec"), ("success", "ok", "Réussies"), ("running", "run", "En cours"), ("-", "idle", "Jamais lancées")))
         rows = "".join(
-            '<tr class="hover:bg-slate-50">%s%s%s%s%s%s%s%s%s</tr>' % (
-                td(link("/job?name=%s" % j["name"], j["name"])), td(badge(j["enabled"])), td(badge(j["protocol"]) if j["protocol"] == "multi" else esc(j["protocol"])),
-                td(esc(j["schedule"]), "font-mono text-xs"), td(esc(j["last_end"]), "text-slate-500"), td(badge(j["last_status"])),
-                td(esc(j["last_rc"])), td(badge(j["cron"])), td(badge(j["running"]) if j["running"] == "oui" else badge("-", "non")))
+            '<li class="job"><div class="min-w-0"><a class="job-name" href="/job?name=%s">%s</a><p class="sub">%s%s</p></div>'
+            '<div><p>%s</p>%s</div><div class="job-last">%s<span class="sub">%s</span></div>%s</li>' % (
+                esc(j["name"]), esc(j["name"]), esc("vers " + ", ".join(targets.get(j["name"], ["plusieurs destinations"])) if j["protocol"] == "multi" else PROTOCOLS.get(j["protocol"], j["protocol"])),
+                "" if j["enabled"] == "oui" else ", désactivé", esc(schedule_text(j["schedule"])),
+                '<p class="sub text-warn">Tâche cron non installée</p>' if j["cron"] != "oui" and j["schedule"] != "-" and j["enabled"] == "oui" else "",
+                badge(state(j)), ago(j["last_end"]), self.action_button(sess, j["name"], "run", "Lancer"))
             for j in js)
-        self.page("Jobs", '<div class="grid grid-cols-2 md:grid-cols-4 gap-4">%s</div>%s' % (
-            cards, card("Sauvegardes", table(("Job", "Actif", "Protocole", "Planification", "Dernière exécution", "Résultat",
-                                               "Code", "Cron", "En cours"), rows, "Aucun job : lancez « vaultsync setup ».")
-                        )), sess)
+        self.page(title, '%s%s' % (
+            '<div class="health"><div class="bar">%s</div><ul class="legend">%s</ul></div>' % (bar, legend) if js else "",
+            card("Jobs", '<ul class="rows">%s</ul>' % (rows or '<li class="empty">Créez la première avec <code>vaultsync setup</code> sur le serveur.</li>'))), sess)
 
     def find_job(self, name):
         if not NAME_RE.match(name or ""):
@@ -283,27 +327,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.page("Job inconnu", result_box(False, "Ce job n'existe pas."), sess, 404)
         _, conf, err = vs(["show", name], timeout=30)
         conf = SECRET_RE.sub(r"\1****", conf)
-        buttons = [("run", "Lancer maintenant", "primary"), ("dry-run", "Dry-run", "secondary"),
-                   ("test-success", "Tester on_success", "secondary"), ("test-failure", "Tester on_failure", "secondary"),
-                   ("disable", "Désactiver", "secondary") if j["enabled"] == "oui" else ("enable", "Activer", "primary"),
-                   ("uninstall-preview", "Retirer la tâche cron", "danger") if j["cron"] == "oui"
-                   else ("install-preview", "Installer la tâche cron", "secondary")]
-        logs = self.job_logs(name)[:50]
-        loglist = "".join('<li class="px-4 py-2 hover:bg-slate-50 font-mono text-xs">'
-                          '<a class="text-sky-700 hover:underline" href="/log?job=%s&amp;file=%s">%s</a></li>'
-                          % (esc(name), esc(f), esc(f)) for f in logs)
-        summary = ('<div class="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-600">'
-                   'Actif %s · Dernier résultat %s · Cron %s · <span class="font-mono text-xs">%s</span></div>'
-                   % (badge(j["enabled"]), badge(j["last_status"]), badge(j["cron"]), esc(j["schedule"])))
-        self.page("Job %s" % name,
-                  '%s%s<div class="grid grid-cols-1 md:grid-cols-2 gap-6">%s%s</div>'
-                  % (card("Actions", '<div class="p-4 flex flex-wrap gap-2">%s</div>'
-                          % "".join(self.action_button(sess, name, a, l, k) for a, l, k in buttons)),
-                     self.targets_table(j),
-                     card("Paramètres", pre(conf or err)),
-                     card("Exécutions récentes", '<ul class="divide-y divide-slate-100 max-h-96 overflow-auto">%s</ul>'
-                          % (loglist or '<li class="px-4 py-3 text-sm text-slate-500">aucune</li>'))),
-                  sess, subtitle_html=summary)
+        params = "".join('<div><dt>%s</dt><dd>%s</dd></div>' % (esc(k), esc(v)) for k, _, v in (l.partition("=") for l in conf.splitlines()) if k)
+        on, cron = j["enabled"] == "oui", j["cron"] == "oui"
+        settings = (
+            ("Job", "actif" if on else "désactivé", ("disable", "Désactiver", "secondary") if on else ("enable", "Activer", "primary")),
+            ("Tâche cron", "installée" if cron else "non installée",
+             ("uninstall-preview", "Retirer la tâche cron", "danger") if cron else ("install-preview", "Installer la tâche cron", "secondary")),
+            ("Alerte de succès", "on_success", ("test-success", "Tester", "secondary")),
+            ("Alerte d'échec", "on_failure", ("test-failure", "Tester", "secondary")))
+        manage = "".join('<li class="setting"><div><p>%s</p><p class="sub">%s</p></div>%s</li>'
+                         % (esc(t), esc(d), self.action_button(sess, name, *b)) for t, d, b in settings)
+        loglist = "".join('<li><a class="row-link" href="/log?job=%s&amp;file=%s">%s</a></li>'
+                          % (esc(name), esc(f), esc(log_name(f))) for f in self.job_logs(name)[:50])
+        summary = '<p class="summary">%s %s <span>%s</span></p>' % (badge(state(j)), ago(j["last_end"]), esc(schedule_text(j["schedule"])))
+        self.page(name,
+                  '<div class="split"><div class="stack">%s%s%s</div><div class="stack">%s</div></div>'
+                  % (self.targets_table(j),
+                     card("Exécutions récentes", '<ul class="rows scroll">%s</ul>' % (loglist or '<li class="empty">Aucune exécution pour le moment.</li>')),
+                     card("Paramètres", '<dl class="params">%s</dl>' % params if params else pre(err)),
+                     card("Gestion", '<ul class="rows">%s</ul>' % manage)),
+                  sess, subtitle_html=summary,
+                  actions_html=self.action_button(sess, name, "dry-run", "Simuler") + self.action_button(sess, name, "run", "Lancer maintenant", "primary"))
 
     def targets_table(self, j):
         """Détail par destination d'un job à destinations multiples (vide sinon)."""
@@ -313,13 +357,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         keys = ("dest", "path", "mode", "protocol", "server", "status", "rc", "end")
         rows = [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 7] if rc == 0 else []
         body = "".join(
-            '<tr class="hover:bg-slate-50">%s%s%s%s%s%s%s%s</tr>' % (
-                td(link("/dests#%s" % r["dest"], r["dest"])), td(esc(r["path"]), "font-mono text-xs"),
-                td(esc(r["mode"]), "font-mono text-xs"), td(esc(r["protocol"])), td(esc(r["server"])),
-                td(badge(r["status"])), td(esc(r["rc"])), td(esc(r["end"]), "text-slate-500"))
+            '<li class="target"><div class="min-w-0">%s<p class="sub">%s, %s</p></div><div class="min-w-0"><code>%s</code><p class="sub">%s</p></div>'
+            '<div class="job-last">%s<span class="sub">%s%s</span></div></li>' % (
+                link("/dests#%s" % r["dest"], r["dest"]), esc(PROTOCOLS.get(r["protocol"], r["protocol"])), esc(r["server"]),
+                esc(r["path"]), esc(r["mode"]), badge(r["status"]), "code %s, " % esc(r["rc"]) if r["status"] == "failure" else "", ago(r["end"]))
             for r in rows)
-        return card("Destinations", table(("Destination", "Dossier", "Mode", "Protocole", "Serveur", "Dernier résultat",
-                                           "Code", "Fin"), body, "Aucune destination lisible"))
+        return card("Destinations", '<ul class="rows">%s</ul>' % (body or '<li class="empty">Aucune destination lisible.</li>'))
 
     def dests(self):
         rc, out, _ = vs(["dest", "list", "--porcelain"], timeout=60)
@@ -327,20 +370,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 5] if rc == 0 else []
 
     def dests_page(self, sess):
-        rows = []
+        cards = []
         for d in self.dests():
             jl = ", ".join(link("/job?name=%s" % n, n) for n in d["jobs"].split(",") if NAME_RE.match(n))
-            rows.append('<tr id="%s" class="hover:bg-slate-50">%s%s%s%s%s%s%s</tr>' % (
-                esc(d["name"]), td('<span class="font-semibold text-slate-900">%s</span>' % esc(d["name"])),
-                td(esc(d["protocol"])), td(esc(d["server"])), td(jl or '<span class="text-slate-400">aucun</span>'),
-                td(badge("oui", "archives chiffrées") if d["encrypt"] == "gpg" else badge("-", "non")),
-                td('<code class="font-mono text-xs text-slate-600 break-all">%s</code>' % esc(d["fingerprint"]), "whitespace-normal min-w-48"),
-                td(self.dest_button(sess, d["name"]))))
-        self.page("Destinations",
-                  card("Serveurs de destination", table(("Destination", "Protocole", "Serveur", "Jobs", "Chiffrement",
-                                                         "Empreinte du serveur", ""), "".join(rows), "Aucune destination")) +
-                  '<p class="text-sm text-slate-500">Création et modification : <code class="font-mono text-xs bg-slate-100 rounded-md px-2 py-0.5">'
-                  'vaultsync dest add &lt;nom&gt;</code> sur le serveur : la clé du serveur doit être vérifiée par une personne.</p>', sess)
+            cards.append('<section class="card dest" id="%s"><div class="card-head"><div class="min-w-0"><h2>%s</h2><p class="sub">%s, %s</p></div>%s</div>'
+                         '<dl class="params"><div><dt>Jobs</dt><dd>%s</dd></div><div><dt>Archives</dt><dd>%s</dd></div>'
+                         '<div><dt>Empreinte</dt><dd><code>%s</code></dd></div></dl></section>' % (
+                             esc(d["name"]), esc(d["name"]), esc(PROTOCOLS.get(d["protocol"], d["protocol"])), esc(d["server"]),
+                             self.dest_button(sess, d["name"]), jl or "aucun",
+                             badge("oui", "chiffrées") if d["encrypt"] == "gpg" else "non chiffrées", esc(d["fingerprint"])))
+        self.page("Destinations", '<div class="grid-cards">%s</div>' % "".join(cards) if cards else card("", '<p class="empty">Aucune destination pour le moment.</p>'),
+                  sess, subtitle_html='<p class="summary"><span>Pour en ajouter une : <code>vaultsync dest add &lt;nom&gt;</code> sur le serveur.</span></p>')
 
     def dest_button(self, sess, name):
         return ('<form class="inline" method="post" action="/dest-test">%s<input type="hidden" name="dest" value="%s">'
@@ -381,12 +421,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return None
         return SECRET_RE.sub(r"\1****", "".join(out[-limit:]))
 
-    INPUT = "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-sky-500 focus:outline-none"
+    INPUT = "input"
 
     def filter_form(self, hidden, q):
         opts = "".join('<option value="%s"%s>%s</option>' % (l, " selected" if q.get("level") == l else "", l or "tous niveaux") for l in LEVELS)
-        return ('<form method="get" class="p-4 flex flex-wrap items-center gap-2">%s<select class="%s" name="level">%s</select>'
-                '<input class="%s flex-1" name="q" value="%s" placeholder="texte à chercher">'
+        return ('<form method="get" class="filters">%s<select class="%s" name="level" aria-label="Niveau">%s</select>'
+                '<input class="%s grow" name="q" aria-label="Texte à chercher" value="%s" placeholder="texte à chercher">'
                 '<button class="%s">Filtrer</button></form>'
                 % (hidden, self.INPUT, opts, self.INPUT, esc(q.get("q", "")), btn_class("primary")))
 
@@ -396,8 +436,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.page("Log introuvable", result_box(False, "Log introuvable."), sess, 404)
         text = self.filtered(os.path.join(LOG_DIR, "jobs", name, f), q, 5000)
         hidden = '<input type="hidden" name="job" value="%s"><input type="hidden" name="file" value="%s">' % (esc(name), esc(f))
-        self.page("Log %s" % f, card("Filtrer", self.filter_form(hidden, q), link("/job?name=%s" % name, "← retour au job"))
-                  + card("Contenu", pre(text or "")), sess)
+        self.page("%s, %s" % (name, log_name(f)), "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job") + card("", self.filter_form(hidden, q))
+                  + card("", pre(text or "")), sess)
 
     def global_log(self, sess, q):
         job = q.get("job", "")
@@ -406,8 +446,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         text = self.filtered(os.path.join(LOG_DIR, "vaultsync.log"), q, 2000) or ""
         if job:
             text = "".join(l for l in text.splitlines(True) if "[%s]" % job in l)
-        hidden = '<input class="%s" name="job" value="%s" placeholder="job">' % (self.INPUT, esc(job))
-        self.page("Log global", card("Filtrer", self.filter_form(hidden, q)) + card("Contenu", pre(text)), sess)
+        hidden = '<input class="%s" name="job" aria-label="Job" value="%s" placeholder="job">' % (self.INPUT, esc(job))
+        self.page("Journal", card("", self.filter_form(hidden, q)) + card("", pre(text)), sess)
 
     # --- POST ---
     def do_POST(self):
