@@ -282,5 +282,32 @@ ok 'section retirée' sh -c '! grep -q "^\[dest:nas\]" "$1"' _ "$CONF"
 ok 'autres sections intactes' grep -q '^\[dest:off\]' "$CONF"
 ok 'config toujours valide' vs check
 
+
+# --- SMB : assistant (mode proposé, noms avec espaces, explication des échecs) ---
+SMBC=$TMP/smbcfg/vaultsync.conf
+export VAULTSYNC_CONFIG="$SMBC"
+smbv() { vs "$@"; }
+codein() { # comme code, en gardant l entrée standard
+	_d=$1; _w=$2; shift 2
+	"$@" >"$TMP/out" 2>&1
+	_g=$?
+	if [ "$_g" -eq "$_w" ]; then PASS=$((PASS + 1)); else
+		FAIL=$((FAIL + 1)); printf "ÉCHEC : %s (attendu %s, obtenu %s)\n" "$_d" "$_w" "$_g"; tail -n 15 "$TMP/out"
+	fi
+}
+mkdir -p "$TMP/smbsrc" && echo a >"$TMP/smbsrc/a"
+printf 'smb\nn\nbackup\n127.0.0.1\ntester\n\ntestpass\n\nn\no\no\n' >"$TMP/in"
+codein 'smb : dest add' 0 smbv dest add partage <"$TMP/in"
+printf 'partage:/smbjob\n%s\n\n\n\n\n\n\n\n\n\n\n\n\n\n\no\nn\n' "$TMP/smbsrc" >"$TMP/in"
+codein 'smb : setup avec les réponses par défaut' 0 smbv setup smbjob <"$TMP/in"
+ok 'smb : mode archive proposé' grep -qx 'mode=archive' "$SMBC"
+code 'smb : run' 0 smbv run smbjob
+printf 'smb\nn\nbackup\n127.0.0.1\ntester\n\nfaux\n\nn\no\no\n' >"$TMP/in"
+codein 'smb : mauvais mot de passe' 8 smbv dest add faux <"$TMP/in"
+ok 'smb : cause expliquée' grep -q 'mot de passe ou domaine incorrect' "$TMP/out"
+printf 'smb\nn\nMes Documents\n127.0.0.1\njean dupont\n\nsecret\n\nn\no\nn\n' >"$TMP/in"
+codein 'smb : partage et compte avec espaces' 0 smbv dest add espaces <"$TMP/in"
+code 'smb : configuration valide' 0 smbv check
+
 printf '%s (destinations) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

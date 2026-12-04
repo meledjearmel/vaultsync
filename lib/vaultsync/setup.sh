@@ -51,7 +51,12 @@ v_any() { return 0; }
 v_name() { valid_name "$1" || bad "nom invalide : lettres, chiffres, _ et - (64 max), « global » réservé"; }
 v_proto() { case $1 in ssh | sftp | ftp | ftps | smb) ;; *) bad "choix : ssh, sftp, ftp, ftps, smb" ;; esac; }
 v_host() { case $1 in '' | -* | *[!A-Za-z0-9._:-]*) bad "hôte invalide" ;; esac; }
-v_user() { case $1 in '' | -* | *[!A-Za-z0-9._@-]*) bad "utilisateur invalide" ;; esac; }
+v_user() {
+	case $1 in
+	*\\*) bad "utilisateur sans le domaine (il est demandé ensuite)"; return 1 ;;
+	esac
+	user_ok "$1" || bad "utilisateur invalide"
+}
 v_port() {
 	[ -z "$1" ] && return 0
 	{ is_uint "$1" && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; } || bad "port entre 1 et 65535 (vide = port par défaut)"
@@ -70,7 +75,7 @@ v_dest() {
 }
 v_mode() { mode_spec_valid "$1" || bad "ex. incremental, full, archive, incremental@mon-sat,archive@sun"; }
 v_uint() { is_uint "$1" || bad "nombre entier attendu"; }
-v_share() { case $1 in '' | *[!A-Za-z0-9._\$-]*) bad "nom de partage invalide" ;; esac; }
+v_share() { share_ok "$1" || bad "nom du partage seul, sans serveur ni dossier (ex. backup pour //nas/backup)"; }
 v_sched_kind() { case $1 in hourly | daily | weekly | monthly | cron | aucune) ;; *) bad "choix : hourly, daily, weekly, monthly, cron, aucune" ;; esac; }
 v_hhmm() { hhmm_ok "$1" || bad "heure HH:MM attendue"; }
 v_minute() { { is_uint "$1" && [ "$1" -le 59 ]; } || bad "minute entre 0 et 59"; }
@@ -85,7 +90,34 @@ v_targets() {
 	for _vn in $(printf '%s\n' "$_vt" | cut -f1); do
 		dest_exists "$_vn" || { bad "destination inconnue : $_vn (créez-la avec '$PROG dest add $_vn')"; return 1; }
 	done
+	_vm=$(targets_modes_bad "$1" '')
+	[ -z "$_vm" ] || { bad "$_vm"; return 1; }
 }
+
+# Premier mode impossible des destinations (message), vide si tout convient.
+# MODE : mode du job, pour les destinations qui n'en précisent pas.
+targets_modes_bad() ( # destinations mode
+	targets_of "$1" 2>/dev/null | while IFS='	' read -r _mn _mp _mm; do
+		_mm=,${_mm:-$2}
+		dest_load "$_mn"
+		case $_mm in
+		*,incremental*)
+			if [ "$J_protocol" = smb ] && [ -z "$J_smb_mount" ]; then
+				printf '%s\n' "$_mn (SMB sans montage) : incremental impossible, choisissez archive ou full"
+				break
+			fi
+			;;
+		esac
+		case $_mm in
+		*,incremental* | *,full*)
+			if [ "$D_encrypt" = gpg ]; then
+				printf '%s\n' "$_mn (chiffrée) : seul le mode archive est possible"
+				break
+			fi
+			;;
+		esac
+	done
+)
 
 setup_schedule() {
 	# job existant sans planification : « aucune » proposé ; nouveau job : daily
@@ -166,11 +198,19 @@ setup_connection_test() {
 	fi
 	[ "$ENGINE" = smb ] && smb_auth_write
 	printf 'Test de connexion...\n' >&2
+	for _dep in $(engine_deps); do
+		command -v "$_dep" >/dev/null 2>&1 && continue
+		printf '  %s n'"'"'est pas installé : lancez « %s deps »\n' "$_dep" "$PROG" >&2
+		ERR_CODE=$E_DEPS
+		return 1
+	done
 	if "check_$ENGINE" 2>/dev/null; then
 		printf '  connexion réussie\n' >&2
 		return 0
 	fi
 	printf '  connexion en échec (détail : %s)\n' "$RUN_LOG" >&2
+	sed -n 's/.*\[ERROR\] \[[^]]*\] /  /p' "$RUN_LOG" | tail -n 1 >&2
+	[ "$ENGINE" = smb ] && smb_hint "$WORK_DIR/err" >&2
 	case $J_protocol in
 	ssh | sftp)
 		if [ "$ERR_CODE" -eq "$E_AUTH" ] && [ "${VAULTSYNC_NONINTERACTIVE:-0}" != 1 ] && ask_yn "Authentification refusée : générer et déployer une clé SSH ?" o; then
@@ -253,10 +293,17 @@ cmd_setup() {
 		printf '  smbclient : modes full et archive uniquement\n' >&2
 		case $_dm in *incremental*) _dm=archive ;; esac
 	fi
+	if [ -n "$J_destinations" ] && [ -n "$(targets_modes_bad "$J_destinations" "$_dm")" ]; then
+		_dm=archive
+	fi
 	while :; do
 		ask J_mode "Mode (incremental, full, archive ; combinable : incremental@mon-sat,archive@sun)" "$_dm" v_mode
 		if [ "$J_protocol" = smb ] && [ -z "$J_smb_mount" ]; then
 			case $J_mode in *incremental*) bad "incremental impossible avec smbclient"; continue ;; esac
+		fi
+		if [ -n "$J_destinations" ]; then
+			_vm=$(targets_modes_bad "$J_destinations" "$J_mode")
+			[ -z "$_vm" ] || { bad "$_vm"; continue; }
 		fi
 		break
 	done

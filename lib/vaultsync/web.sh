@@ -114,6 +114,11 @@ web_start() {
 		if tail -n +"$((_wl0 + 1))" "$LOG_DIR/web.log" 2>/dev/null | grep -q "^vaultsync-web listening" && web_running >/dev/null; then
 			log INFO "web : démarré sur $G_web_bind:$G_web_port"
 			printf 'page web : http://%s:%s/ (PID %s)\n' "$G_web_bind" "$G_web_port" "$(cat "$WEB_PID")"
+			case $G_web_bind in
+			127.* | localhost | ::1)
+				printf 'accessible depuis cette machine seulement ; pour le réseau local, dans [global] de %s :\n  web_bind=ADRESSE_IP_DU_SERVEUR\npuis %s web stop et %s web start\n' "$CONFIG_FILE" "$PROG" "$PROG"
+				;;
+			esac
 			return 0
 		fi
 		web_running >/dev/null || break

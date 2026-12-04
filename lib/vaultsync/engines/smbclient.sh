@@ -40,6 +40,21 @@ smb_auth_write() {
 	chmod 600 "$WORK_DIR/smbauth"
 }
 
+# Explication des erreurs de connexion les plus courantes
+smb_hint() { # fichier_erreurs
+	case $(cat "$1") in
+	*LOGON_FAILURE*) _hi="utilisateur, mot de passe ou domaine incorrect" ;;
+	*BAD_NETWORK_NAME*) _hi="ce partage n'existe pas ; pour voir la liste : smbclient -L //$J_host -U $J_user" ;;
+	*ACCESS_DENIED*) _hi="ce compte n'a pas accès au partage $J_smb_share" ;;
+	*NT_STATUS_ACCOUNT_*) _hi="compte désactivé, verrouillé ou soumis à une restriction sur le serveur" ;;
+	*CONNECTION_REFUSED* | *IO_TIMEOUT* | *UNREACHABLE*) _hi="serveur injoignable : vérifiez l'adresse et le port 445 (pare-feu)" ;;
+	*NOT_FOUND* | *UNSUCCESSFUL*) _hi="nom de serveur introuvable : essayez son adresse IP" ;;
+	*CONNECTION_DISCONNECTED* | *CONNECTION_RESET* | *NOT_SUPPORTED*) _hi="le serveur ne propose peut-être que SMB1 : activez SMB2 ou SMB3 dans ses réglages" ;;
+	*) return 0 ;;
+	esac
+	printf '  → %s\n' "$_hi"
+}
+
 check_smb() {
 	smb_run 'du' >/dev/null || engine_fail $? "partage injoignable (//$J_host/$J_smb_share)"
 }

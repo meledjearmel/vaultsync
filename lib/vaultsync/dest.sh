@@ -104,6 +104,16 @@ target_apply() { # job nom chemin mode
 }
 
 # --- Validation ----------------------------------------------------------------
+# Nom de partage SMB : espaces et accents admis, ni chemin ni guillemet
+share_ok() { case $1 in '' | -* | ' '* | *' ' | */* | *\\* | *'"'* | *';'* | *'	'*) return 1 ;; esac; }
+
+# Compte distant ; les espaces ne sont admis qu'en SMB (comptes Windows)
+user_ok() {
+	_uo=$1
+	[ "$J_protocol" = smb ] && _uo=$(printf '%s' "$1" | tr -d ' ')
+	case $_uo in '' | -* | *[!A-Za-z0-9._@-]*) return 1 ;; esac
+}
+
 # Champs de connexion (J_*) : communs aux jobs classiques et aux destinations
 conn_validate() {
 	case $J_protocol in
@@ -117,10 +127,11 @@ conn_validate() {
 		'') verr "host manquant" ;;
 		-* | *[!A-Za-z0-9._:-]*) verr "host invalide : $J_host" ;;
 		esac
-		case $J_user in
-		'') verr "user manquant" ;;
-		-* | *[!A-Za-z0-9._@-]*) verr "user invalide : $J_user" ;;
-		esac
+		if [ -z "$J_user" ]; then
+			verr "user manquant"
+		elif ! user_ok "$J_user"; then
+			verr "user invalide : $J_user"
+		fi
 	fi
 	case $J_protocol in
 	ftp | ftps)
@@ -130,10 +141,11 @@ conn_validate() {
 		if [ -n "$J_smb_mount" ]; then
 			case $J_smb_mount in /*) ;; *) verr "smb_mount doit être un chemin absolu" ;; esac
 		else
-			case $J_smb_share in
-			'') verr "smb exige smb_share (nom du partage) ou smb_mount (partage monté)" ;;
-			*[!A-Za-z0-9._\$-]*) verr "smb_share invalide : $J_smb_share" ;;
-			esac
+			if [ -z "$J_smb_share" ]; then
+				verr "smb exige smb_share (nom du partage) ou smb_mount (partage monté)"
+			elif ! share_ok "$J_smb_share"; then
+				verr "smb_share invalide (nom du partage seul, sans serveur ni dossier) : $J_smb_share"
+			fi
 			[ -n "$J_secrets_file" ] || verr "smb (smbclient) exige un fichier de secrets (password=..., domain=...)"
 		fi
 		;;
