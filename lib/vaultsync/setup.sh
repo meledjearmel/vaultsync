@@ -329,7 +329,7 @@ keygen_deploy() { # job chargé dans J_*
 	if [ -f "$_key" ]; then
 		printf 'clé existante réutilisée : %s\n' "$_key" >&2
 	else
-		mkdir -p "$(dirname -- "$_key")" && chmod 700 "$(dirname -- "$_key")"
+		mkdir -p "$(dirname -- "$_key")"
 		ssh-keygen -q -t ed25519 -N '' -C "vaultsync@$(uname -n)" -f "$_key" ||
 			{ warn "ssh-keygen en échec"; return "$E_GENERIC"; }
 		printf 'clé générée : %s\n' "$_key" >&2
@@ -346,7 +346,7 @@ keygen_deploy() { # job chargé dans J_*
 		_p=''
 		[ -n "$J_port" ] && _p="-p $J_port"
 		# shellcheck disable=SC2086
-		${VAULTSYNC_SSH:-ssh} $_p "$J_user@$J_host" \
+		${VAULTSYNC_SSH:-ssh} $_p $_pin "$J_user@$J_host" \
 			'umask 077; mkdir -p ~/.ssh && cat >>~/.ssh/authorized_keys' <"$_key.pub" ||
 			{ warn "déploiement de la clé en échec"; return "$E_AUTH"; }
 	fi

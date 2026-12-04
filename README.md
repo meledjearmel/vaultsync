@@ -549,7 +549,7 @@ Les serveurs de destination :
 
 **Accès depuis un autre poste** : par défaut, la page n'écoute que sur la machine elle-même. Deux solutions :
 - **tunnel SSH** (recommandé, rien à ouvrir) : `ssh -L 8765:127.0.0.1:8765 serveur`, puis ouvre `http://127.0.0.1:8765/` sur ton poste ;
-- **réseau local** : mets l'adresse IP de la machine dans `web_bind` (`0.0.0.0` est refusé). La page n'a pas de HTTPS : sur un réseau qui n'est pas de confiance, place-la derrière un reverse proxy TLS.
+- **réseau local** : mets l'adresse IP de la machine dans `web_bind` (`0.0.0.0` est refusé). La page n'a pas de HTTPS : sur un réseau qui n'est pas de confiance, place-la derrière un reverse proxy TLS, qui doit transmettre l'en-tête `Host` (nginx : `proxy_set_header Host $http_host;`).
 
 **Démarrage automatique** : `web enable` ajoute une ligne `@reboot` au crontab, après confirmation. Si l'adresse réseau n'est pas encore prête au démarrage, vaultsync réessaie toutes les 10 s pendant 3 minutes (`VAULTSYNC_BOOT_WAIT`). `web disable` retire cette ligne.
 

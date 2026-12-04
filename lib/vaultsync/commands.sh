@@ -100,7 +100,7 @@ cmd_status() {
 	if cron_active "$1"; then _cr=oui; else _cr=non; fi
 	printf 'cron installé  : %s\n' "$_cr"
 	_pid=$(lock_holder "$LOCK_DIR/job.$1" 2>/dev/null) || _pid=''
-	printf 'en cours       : %s\n' "${_pid:+oui (PID $_pid)}${_pid:-non}"
+	printf 'en cours       : %s\n' "$(if [ -n "$_pid" ]; then printf 'oui (PID %s)' "$_pid"; else printf non; fi)"
 	for _k in last_start last_end last_status last_rc last_duration last_log; do
 		_v=$(status_get "$1" "$_k") || _v=''
 		printf '%-15s: %s\n' "$_k" "${_v:--}"

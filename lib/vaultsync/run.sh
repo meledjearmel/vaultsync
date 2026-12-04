@@ -63,6 +63,11 @@ precheck_local() {
 		log ERROR "source absente ou illisible : $J_source"
 		return "$E_PRECHECK"
 	fi
+	# disque non monté : un miroir vide effacerait la sauvegarde courante
+	if [ -d "$J_source" ] && [ -z "$(ls -A -- "$J_source" 2>/dev/null | head -n 1)" ]; then
+		log ERROR "source vide (disque non monté ?) : $J_source ; rien n'est envoyé, la sauvegarde existante est conservée"
+		return "$E_PRECHECK"
+	fi
 	if [ -n "$J_secrets_file" ]; then
 		if ! _spm=$(secrets_perm_ok "$J_secrets_file" 2>&1); then
 			log ERROR "$_spm"
@@ -272,10 +277,33 @@ cmd_test_hook() { # job [success|failure]
 	fi
 }
 
+# Configuration invalide : le job ne tourne pas, mais l'échec est visible
+# (journal, statut, alerte on_failure) au lieu de passer inaperçu sous cron.
+run_job_invalid() { # job
+	global_validate 2>/dev/null || global_defaults
+	job_load "$1" || exit "$E_CONFIG"
+	is_true "$J_enabled" || exit "$E_DISABLED"
+	ensure_dirs
+	CUR_JOB=$1
+	mkdir -p "$LOG_DIR/jobs/$1"
+	RUN_LOG=$LOG_DIR/jobs/$1/$(date '+%Y%m%d-%H%M%S')-$$.log
+	log ERROR "configuration invalide : job non exécuté (voir '$PROG check')"
+	status_write "$1" "last_end=$(now_iso)" "last_status=failure" "last_rc=$E_CONFIG" "last_log=$RUN_LOG"
+	run_hook failure "$E_CONFIG" 0
+	exit "$E_CONFIG"
+}
+
 # run_job JOB DRY(0|1)
 run_job() {
-	config_require_valid
-	job_load "$1" || die "$E_NOJOB" "job inconnu : $1"
+	config_perm_check
+	global_load
+	(config_require_job "$1")
+	_cvr=$?
+	if [ "$_cvr" -ne 0 ]; then
+		[ "$_cvr" -eq "$E_CONFIG" ] && [ "$2" -eq 0 ] && run_job_invalid "$1"
+		exit "$_cvr"
+	fi
+	job_load "$1"
 	ensure_dirs
 	CUR_JOB=$1
 	DRY_RUN=$2

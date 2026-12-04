@@ -175,6 +175,30 @@ conf incremental
 sed -i 's/^protocol=ssh/protocol=smb/' "$VAULTSYNC_CONFIG"
 code 'smb sans smb_share ni smb_mount -> 3' 3 vs run web
 ok 'aucun répertoire temporaire laissé' test -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'vaultsync.*' -user "$(id -u)" 2>/dev/null)"
+reset; conf incremental delete=yes
+code 'run avant source vide' 0 vs run web
+rm -rf "$SRC"; mkdir -p "$SRC"
+code 'source vide (disque non monté) -> 8' 8 vs run web
+ok 'source vide : sauvegarde conservée' test -f "$DST/current/a.txt"
+reset; conf incremental "on_failure=echo alerte >$TMP/alerte"
+printf '\n[casse]\nsource=relatif\nprotocol=ssh\nhost=h\nuser=u\ndestination=x\n' >>"$VAULTSYNC_CONFIG"
+code 'job voisin invalide : le job tourne quand même' 0 vs run web
+sed -i 's/^retries=0/retries=abc/' "$VAULTSYNC_CONFIG"
+code 'job invalide -> 3' 3 vs run web
+ok 'job invalide : alerte envoyée' test -f "$TMP/alerte"
+ok 'job invalide : statut failure' grep -q 'last_status=failure' "$VAULTSYNC_STATE_DIR/status/web"
+conf incremental
+sed 's/^\[web\]/[web2]/' "$VAULTSYNC_CONFIG" >"$TMP/w2"; { echo; cat "$TMP/w2"; } >>"$VAULTSYNC_CONFIG"
+code 'deux jobs dans le même dossier -> 3' 3 vs check
+reset; conf archive
+mkdir -p "$TMP/bin"
+printf '#!/bin/sh\n/usr/bin/tar "$@" || exit\ncase $* in *czf*) echo "tar: x: file changed as we read it" >&2; exit 1 ;; esac\n' >"$TMP/bin/tar"; chmod +x "$TMP/bin/tar"
+code 'archive : fichier modifié pendant la lecture' 0 env PATH="$TMP/bin:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run web
+mkdir -p "$TMP/partage"; chmod 755 "$TMP/partage"
+printf 'smb\no\n/mnt\nn\no\nn\n' | VAULTSYNC_CONFIG=$TMP/partage/vs.conf vs dest add zz >/dev/null 2>&1
+ok 'droits du dossier de configuration inchangés' test "$(stat -c %a "$TMP/partage")" = 755
+ok 'destination écrite' test -s "$TMP/partage/vs.conf"
+
 
 printf '%s (transferts) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

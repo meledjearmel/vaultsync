@@ -172,6 +172,17 @@ kill "$HOLDER" 2>/dev/null
 mkdir -p "$VAULTSYNC_STATE_DIR/locks/job.web"
 echo 999999 >"$VAULTSYNC_STATE_DIR/locks/job.web/pid"
 check 'verrou orphelin repris' 0 vs run web
+# même PID, mais autre processus (redémarrage de la machine)
+mkdir -p "$VAULTSYNC_STATE_DIR/locks/job.web"
+echo "$HOLDER" >"$VAULTSYNC_STATE_DIR/locks/job.web/pid"
+echo 'autre-demarrage 1' >"$VAULTSYNC_STATE_DIR/locks/job.web/id"
+check 'verrou : PID réutilisé après redémarrage' 0 vs run web
+# fichier pid vidé par une coupure de courant
+mkdir -p "$VAULTSYNC_STATE_DIR/locks/job.web"
+: >"$VAULTSYNC_STATE_DIR/locks/job.web/pid"
+check 'verrou : pid vide récent respecté' 6 vs run web
+touch -d '10 minutes ago' "$VAULTSYNC_STATE_DIR/locks/job.web"
+check 'verrou : pid vide ancien repris' 0 vs run web
 
 # --- rotation du log global ---
 write_conf <<EOF

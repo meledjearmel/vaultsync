@@ -10,7 +10,13 @@ config_perm_check() {
 	[ -f "$CONFIG_FILE" ] || die "$E_CONFIG" "configuration introuvable : $CONFIG_FILE (lancez '$PROG setup')"
 	[ -r "$CONFIG_FILE" ] || die "$E_CONFIG" "configuration illisible : $CONFIG_FILE"
 	# shellcheck disable=SC2012
-	_perm=$(ls -ld -- "$CONFIG_FILE" | cut -c1-10)
+	_perm=$(ls -ldn -- "$CONFIG_FILE")
+	_own=$(printf '%s\n' "$_perm" | awk '{ print $3 }')
+	case $_own in
+	0 | "$(id -u)") ;;
+	*) die "$E_CONFIG" "$CONFIG_FILE appartient à un autre utilisateur (uid $_own) : refusé, les hooks y sont exécutés" ;;
+	esac
+	_perm=$(printf '%s\n' "$_perm" | cut -c1-10)
 	case $_perm in
 	?????w???? | ????????w?)
 		die "$E_CONFIG" "$CONFIG_FILE est modifiable par le groupe ou les autres (chmod 600 conseillé) : refusé, les hooks y sont exécutés"
@@ -77,7 +83,7 @@ config_syntax_check() {
 	END { exit (n > 0) }' "$CONFIG_FILE"
 }
 
-global_load() {
+global_defaults() {
 	G_max_parallel=1
 	G_queue_timeout=7200
 	G_log_max_kb=1024
@@ -85,6 +91,10 @@ global_load() {
 	G_log_retention_days=30
 	G_web_bind=127.0.0.1
 	G_web_port=8765
+}
+
+global_load() {
+	global_defaults
 	[ -f "$CONFIG_FILE" ] || return 0
 	while IFS= read -r _l; do
 		[ -n "$_l" ] || continue
@@ -205,7 +215,7 @@ global_validate() {
 		warn "config [global]: log_keep doit être >= 1"; _ge=1
 	fi
 	case $G_web_bind in
-	0.0.0.0 | '::' | '') warn "config [global]: web_bind ne peut pas écouter sur toutes les interfaces"; _ge=1 ;;
+	0 | 0.0.0.0 | '::' | '::0' | '*' | '') warn "config [global]: web_bind ne peut pas écouter sur toutes les interfaces"; _ge=1 ;;
 	esac
 	return "$_ge"
 }
@@ -226,6 +236,22 @@ config_require_valid() {
 	done
 	targets_overlap_check || _bad=1
 	[ "$_bad" -eq 0 ] || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
+}
+
+# Comme config_require_valid, mais limité à un job et à ses destinations : une
+# erreur dans un autre job n'arrête pas les sauvegardes.
+config_require_job() { # job
+	config_syntax_check || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
+	global_validate || die "$E_CONFIG" "configuration invalide : $CONFIG_FILE"
+	job_load "$1" || die "$E_NOJOB" "job inconnu : $1"
+	_bad=0
+	job_validate || _bad=1
+	for _d in $(targets_of "$J_destinations" 2>/dev/null | cut -f1 | sort -u); do
+		dest_exists "$_d" || continue
+		dest_validate "$_d" || _bad=1
+	done
+	targets_overlap_check "$1" || _bad=1
+	[ "$_bad" -eq 0 ] || die "$E_CONFIG" "job $1 : configuration invalide ($CONFIG_FILE)"
 }
 
 yesno() { if is_true "$1"; then printf o; else printf n; fi; }
@@ -268,7 +294,8 @@ config_put_job() { # fichier_bloc
 # Remplace (ou ajoute) une section, après validation du fichier complet
 config_put_section() { # section fichier_bloc commande_de_validation
 	_cdir=$(dirname -- "$CONFIG_FILE")
-	mkdir -p "$_cdir" && chmod 700 "$_cdir" 2>/dev/null
+	# créé en 700 (umask 077) ; un dossier existant (/etc...) n'est jamais modifié
+	mkdir -p "$_cdir"
 	_new=$(mktemp "$CONFIG_FILE.XXXXXX") || die "$E_GENERIC" "mktemp impossible dans $_cdir"
 	if [ -f "$CONFIG_FILE" ]; then
 		config_without_section "$1" >"$_new"

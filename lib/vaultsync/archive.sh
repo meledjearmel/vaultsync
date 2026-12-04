@@ -25,7 +25,15 @@ mode_archive() {
 	_tgz=$WORK_DIR/$J_name-$RUN_STAMP.tar.gz
 	_parent=$(dirname -- "$J_source")
 	_base=$(basename -- "$J_source")
-	if ! tar -C "$_parent" -X "$WORK_DIR/excludes" -czf "$_tgz" -- "$_base" 2>"$WORK_DIR/err"; then
+	tar -C "$_parent" -X "$WORK_DIR/excludes" -czf "$_tgz" -- "$_base" 2>"$WORK_DIR/err"
+	_trc=$?
+	if [ "$_trc" -eq 1 ] && tar --version 2>/dev/null | grep -q 'GNU tar'; then
+		# GNU tar, code 1 : des fichiers ont changé pendant la lecture (serveur actif)
+		sed 's/^/[tar] /' "$WORK_DIR/err" >>"$RUN_LOG"
+		log WARN "des fichiers ont changé pendant la création de l'archive (voir le log)"
+		_trc=0
+	fi
+	if [ "$_trc" -ne 0 ]; then
 		sed 's/^/[tar] /' "$WORK_DIR/err" >>"$RUN_LOG"
 		log ERROR "création de l'archive impossible$(tail -n 1 "$WORK_DIR/err" | sed 's/^/ : /')"
 		TRANSIENT=0

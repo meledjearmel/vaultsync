@@ -175,9 +175,16 @@ def result_box(ok, text):
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "vaultsync-web"
     sys_version = ""
+    timeout = 30  # connexion inactive : libérée
+
+    def log_request(self, code="-", size="-"):
+        # seules les actions et les erreurs sont journalisées (web.log reste petit)
+        if self.command == "POST" or int(code) >= 400:
+            super().log_request(code, size)
 
     def log_message(self, fmt, *args):
-        print("%s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), self.client_address[0], fmt % args), flush=True)
+        print("%s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"), self.client_address[0],
+                           re.sub(r"[\x00-\x1f\x7f]", "?", fmt % args)), flush=True)
 
     # --- réponses ---
     def send(self, code, body, ctype="text/html; charset=utf-8", headers=()):
@@ -188,7 +195,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         for k, v in headers:
@@ -244,8 +251,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
 
     def same_origin(self):
-        origin = self.headers.get("Origin")
-        return origin is None or origin == "http://%s" % self.headers.get("Host", "")
+        # https : page placée derrière un reverse proxy TLS
+        origin, host = self.headers.get("Origin"), self.headers.get("Host", "")
+        return origin is None or origin in ("http://" + host, "https://" + host)
 
     # --- GET ---
     def do_GET(self):
@@ -280,6 +288,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                      btn_class("primary")), code=code)
 
     def dashboard(self, sess):
+        rc, _, err = vs(["check"], timeout=60)
+        if rc != 0:
+            return self.page("Configuration invalide", result_box(False, "Les jobs ne peuvent pas être affichés : corrigez la configuration sur le serveur.")
+                             + card("Erreurs", pre(err)), sess)
         js = sorted(jobs(), key=lambda j: state(j) != "failure")  # les échecs d'abord
         count = {k: sum(state(j) == k for j in js) for k in ("success", "failure", "running", "-")}
         if not js:
@@ -480,13 +492,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             recent = [t for t in fails.get(ip, []) if now - t < max(FAIL_WINDOW, LOCKOUT)]
             fails[ip] = recent
             locked = len(recent) >= MAX_FAILS and now - recent[-1] < LOCKOUT
+            if not locked:
+                recent.append(now)  # compté avant la vérification : pas d'essais en parallèle
         if locked:
             self.log_message("connexion refusée : %s verrouillée", ip)
             return self.login_page("Trop de tentatives : réessayez dans 15 minutes.", 429)
         user = data.get("user", "")
         if not check_password(user, data.get("password", "")):
-            with lock:
-                fails.setdefault(ip, []).append(now)
             self.log_message("échec de connexion pour %r", user[:64])
             time.sleep(1)
             return self.login_page("Identifiant ou mot de passe incorrect.", 401)

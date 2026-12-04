@@ -227,21 +227,33 @@ EOF
 
 # Deux jobs ne doivent pas écrire dans le même dossier d'une destination, ni
 # l'un dans l'autre : la rétention de l'un supprimerait les fichiers de l'autre.
-targets_overlap_check() {
+# Avec un nom de job, seuls les chevauchements qui le concernent comptent.
+targets_overlap_check() { # [job]
 	_all=''
 	for _j in $(config_jobs); do
 		job_load "$_j"
-		[ -n "$J_destinations" ] || continue
-		_tl=$(targets_of "$J_destinations" 2>/dev/null) || continue
-		_all="$_all$(printf '%s\n' "$_tl" | awk -F '\t' -v j="$_j" 'NF { p = $2; gsub(/\/+/, "/", p); sub(/^\.\//, "", p); print j "\t" $1 "\t" p }')
+		if [ -n "$J_destinations" ]; then
+			_tl=$(targets_of "$J_destinations" 2>/dev/null) || continue
+		else
+			_tl="-	$J_destination"
+		fi
+		while IFS='	' read -r _tn _tp _tm <&3; do
+			[ -n "$_tn" ] || continue
+			if [ "$_tn" != - ]; then dest_load "$_tn" || continue; fi
+			# le serveur réel compte, pas le nom donné à la destination
+			_all="$_all$_j	$J_user@$J_host${J_port:+:$J_port}$J_smb_mount${J_smb_share:+/$J_smb_share}	$_tp
 "
+		done 3<<EOF
+$_tl
+EOF
 	done
-	printf '%s' "$_all" | awk -F '\t' '
-	NF { j[NR] = $1; d[NR] = $2; p[NR] = $3; n = NR }
+	printf '%s' "$_all" | awk -F '	' -v only="${1:-}" '
+	NF { j[NR] = $1; d[NR] = $2; p[NR] = $3; gsub("//+", "/", p[NR]); sub("^[.]/", "", p[NR]); n = NR }
 	END {
 		bad = 0
 		for (a = 1; a <= n; a++) for (b = a + 1; b <= n; b++) {
 			if (d[a] != d[b] || j[a] == j[b]) continue
+			if (only != "" && j[a] != only && j[b] != only) continue
 			if (p[a] == p[b] || index(p[b], p[a] "/") == 1 || index(p[a], p[b] "/") == 1) {
 				printf "vaultsync : config : jobs %s et %s : dossiers qui se chevauchent sur la destination %s (%s, %s)\n", j[a], j[b], d[a], p[a], p[b] > "/dev/stderr"
 				bad = 1

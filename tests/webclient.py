@@ -81,6 +81,11 @@ def action(name, job=JOB, token=None, headers=None):
 
 check("action sans CSRF -> 403", action("dry-run", token="faux")[0] == 403)
 check("origine étrangère -> 403", action("dry-run", headers={"Origin": "http://evil.example"})[0] == 403)
+check("origine null -> 403", action("dry-run", headers={"Origin": "null"})[0] == 403)
+check("origine du navigateur acceptée", action("rm -rf", headers={"Origin": "http://127.0.0.1:%d" % PORT})[0] == 400)
+check("origine https (reverse proxy) acceptée", action("rm -rf", headers={"Origin": "https://127.0.0.1:%d" % PORT})[0] == 400)
+# avec no-referrer, les navigateurs envoient « Origin: null » et la connexion serait refusée
+check("Referrer-Policy same-origin", h.get("referrer-policy") == "same-origin" or req("GET", "/login")[1].get("referrer-policy") == "same-origin")
 check("action inconnue -> 400", action("rm -rf")[0] == 400)
 check("job invalide -> 400", action("dry-run", job="../x")[0] == 400)
 check("job inexistant -> 400", action("dry-run", job="nope")[0] == 400)
