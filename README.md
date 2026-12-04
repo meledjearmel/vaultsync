@@ -8,7 +8,7 @@ Sauvegardes planifiées d'un serveur vers un autre (SSH, SFTP, FTP/FTPS, SMB), �
 - **Robuste** : reprises sur coupure réseau, délai maximal par job, un seul passage à la fois par job, limite de jobs simultanés, reprise normale après un redémarrage.
 - **Alertes** : une commande de ton choix est lancée en cas de succès ou d'échec.
 - **Assistant interactif** pour créer les jobs sans écrire la configuration à la main, avec génération de clé SSH.
-- **Page web** (facultative) pour suivre et piloter les sauvegardes.
+- **Page web** (facultative) pour créer, suivre et piloter les sauvegardes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/accueil-sombre.png">
@@ -46,7 +46,15 @@ vaultsync deps
 | la génération de clé | `ssh-keygen`, `ssh-copy-id` |
 | la page web | `python3` |
 
-**Mise à jour** : `git pull` puis relance `sh install.sh`. Les fichiers sont remplacés d'un coup : un job lancé par cron pendant la mise à jour ne voit jamais un mélange de versions. La configuration, les logs et le crontab ne sont pas touchés.
+**Mise à jour** :
+
+```sh
+cd vaultsync && git pull
+sudo sh install.sh                                  # sans sudo si tu l'avais installé sans
+sudo vaultsync web stop; sudo vaultsync web start   # seulement si tu utilises la page web
+```
+
+Les fichiers sont remplacés d'un coup : un job lancé par cron pendant la mise à jour ne voit jamais un mélange de versions. La configuration, les logs et le crontab ne sont pas touchés.
 
 **Désinstallation** : `vaultsync uninstall` et `vaultsync web disable` (pour retirer les lignes cron), puis `sh install.sh --uninstall`.
 
@@ -468,6 +476,8 @@ vaultsync [options] <commande> [arguments]
 | `test-hook <job> [success\|failure]` | lance l'alerte du job avec des valeurs de test |
 | `deps [--check]` | vérifie les outils ; propose de les installer (`--check` : vérification seule) |
 | `web start\|stop\|status` | page web |
+| `web bind <adresse>` | ouvre la page au réseau local, en HTTPS (`127.0.0.1` : cette machine seulement) |
+| `job put\|rm <job>`, `dest put <nom>`, `global show\|put` | création et modification sans question, lignes `cle=valeur` sur l'entrée standard (utilisées par la page web) |
 | `web enable\|disable` | relance automatique de la page web au démarrage |
 | `web passwd [user]` | crée ou change un compte de la page web |
 | `web static` | génère la page HTML statique (sans python3) |
@@ -528,10 +538,19 @@ vaultsync web enable          # la relancer à chaque démarrage du serveur
 ```
 
 Elle permet de :
+- créer, modifier et supprimer une sauvegarde ou une destination (SSH, SMB, SFTP, FTPS), même sans configuration au départ ;
+- changer les réglages généraux et ton mot de passe ;
 - voir les jobs, leur dernier résultat, leurs paramètres et leurs logs (filtres par niveau et par texte) ;
 - pour un job à plusieurs destinations, le dernier résultat de chacune ; la page « Destinations » liste les serveurs, leur empreinte, les jobs qui les utilisent, et permet de tester la connexion ;
 - lancer un job ou un dry-run, tester une alerte ;
 - activer ou suspendre un job, installer ou retirer sa tâche cron (avec aperçu de la ligne, puis confirmation).
+
+Pour commencer : **Destinations → Nouvelle destination**, puis **Jobs → Nouvelle sauvegarde**, et enfin installe la tâche cron depuis la page du job.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/nouvelle-sombre.png">
+  <img src="docs/images/nouvelle-clair.png" alt="Formulaire de création d'une sauvegarde : dossier, destinations, mode, planification">
+</picture>
 
 La page d'un job, avec le résultat de chaque destination :
 
@@ -549,11 +568,11 @@ Les serveurs de destination :
 
 **Accès depuis un autre poste** : par défaut, la page n'écoute que sur la machine elle-même. Deux solutions :
 - **tunnel SSH** (recommandé, rien à ouvrir) : `ssh -L 8765:127.0.0.1:8765 serveur`, puis ouvre `http://127.0.0.1:8765/` sur ton poste ;
-- **réseau local** : mets l'adresse IP de la machine dans `web_bind` (`0.0.0.0` est refusé). La page n'a pas de HTTPS : sur un réseau qui n'est pas de confiance, place-la derrière un reverse proxy TLS, qui doit transmettre l'en-tête `Host` (nginx : `proxy_set_header Host $http_host;`).
+- **réseau local** : `vaultsync web bind 192.168.1.10` (l'adresse IP de la machine ; `0.0.0.0` est refusé), puis ouvre `https://192.168.1.10:8765/`. La page passe en HTTPS avec un certificat créé sur place (`openssl` requis) : le navigateur affiche donc un avertissement la première fois. Si un pare-feu est actif, ouvre le port 8765 pour ton réseau seulement.
 
 **Démarrage automatique** : `web enable` ajoute une ligne `@reboot` au crontab, après confirmation. Si l'adresse réseau n'est pas encore prête au démarrage, vaultsync réessaie toutes les 10 s pendant 3 minutes (`VAULTSYNC_BOOT_WAIT`). `web disable` retire cette ligne.
 
-**Sécurité** : mots de passe hachés (PBKDF2-SHA256), session de 30 min d'inactivité (12 h au maximum), adresse bloquée 15 min après 5 échecs de connexion, protection CSRF et contrôle de l'origine, aucun JavaScript. La page ne lit jamais les fichiers de secrets.
+**Sécurité** : mots de passe hachés (PBKDF2-SHA256), session de 30 min d'inactivité (12 h au maximum), adresse bloquée 15 min après 5 échecs de connexion, protection CSRF et contrôle de l'origine, aucun JavaScript. Un mot de passe de destination saisi dans la page est enregistré dans un fichier en 600 et n'est jamais réaffiché ; il est redemandé si le serveur change. L'empreinte d'un serveur SSH est à confirmer avant l'enregistrement. Les alertes (des commandes), les chemins de clés et les montages ne se modifient que sur le serveur.
 
 **Sans python3** : `web start` génère une page HTML statique en lecture seule (`web/index.html` dans le dossier d'état), mise à jour après chaque job. Elle n'est pas servie sur le réseau ; ouvre-la localement.
 
@@ -600,9 +619,11 @@ lib/vaultsync/
   deps.sh                   détection et installation des outils
   setup.sh                  assistant, clé SSH
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
+  edit.sh                   création et modification sans question (page web)
   web.sh                    page web : démarrage, comptes, page statique, boot
 share/vaultsync/web/
   server.py                 serveur web (bibliothèque standard Python uniquement)
+  forms.py, ui.py           formulaires, composants HTML
   style.css                 design clair et sombre (servi localement :
                             aucun CDN, aucun JavaScript, CSP style-src 'self')
 install.sh                  installation / désinstallation
@@ -631,14 +652,14 @@ sh tests/lint.sh                         # shellcheck
 | `retry-tests` | reprises, délai maximal, hooks, pré-contrôles |
 | `protocol-tests` | SFTP, FTP, FTPS, SMB, dépendances |
 | `setup-tests` | assistant, clé SSH |
-| `web-tests` | comptes, serveur, scénario HTTP complet, démarrage au boot, page statique |
+| `web-tests` | comptes, serveur, scénario HTTP complet, création et modification en HTTPS, démarrage au boot, page statique |
 | `dest-tests` | destinations : validation, plusieurs destinations, secrets, clé d'hôte (vrai sshd), assistant |
 
 Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh` simule les réponses ; SFTP et la clé d'hôte épinglée, eux, sont testés contre un vrai `sshd`), un vrai montage CIFS, la saisie masquée sur un vrai terminal, `ssh-copy-id` réel et l'installation réelle de paquets.
 
 ### Limites connues
 
-- La page web ne modifie pas les paramètres des jobs : utilise `vaultsync setup <job>`.
+- La page web ne modifie ni les alertes, ni la connexion d'un job sans destination nommée : utilise `vaultsync setup <job>`.
 - Les sessions web sont perdues au redémarrage du serveur web.
 - smbclient ne permet pas l'incrémental : monte le partage (`smb_mount`) pour en profiter.
 - Les sauvegardes prévues pendant que la machine est éteinte ne sont pas rattrapées.

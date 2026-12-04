@@ -1,0 +1,126 @@
+"""Création, modification et suppression depuis la page web (serveurs SMB et SSH réels).
+Usage : python3 webedit.py URL UTILISATEUR MOT_DE_PASSE FICHIER_CONFIG DOSSIER_SOURCE"""
+import http.cookiejar
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+URL, USER, PASSWORD, CONF, SRC = sys.argv[1:6]
+ctx = ssl._create_unverified_context()
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), urllib.request.HTTPSHandler(context=ctx))
+passed, failed, csrf = 0, 0, ""
+
+
+def check(desc, cond, detail=""):
+    global passed, failed
+    if cond:
+        passed += 1
+    else:
+        failed += 1
+        print("ÉCHEC : %s %s" % (desc, re.sub(r"<[^>]+>", " ", detail)[:900]))
+
+
+def req(path, data=None):
+    body = None
+    if data is not None:
+        body = urllib.parse.urlencode(dict(data, csrf=csrf)).encode()
+    try:
+        r = opener.open(URL + path, body, timeout=120)
+    except urllib.error.HTTPError as e:
+        r = e
+    return r.status if hasattr(r, "status") else r.code, r.read().decode()
+
+
+def conf():
+    with open(CONF, encoding="utf-8") as f:
+        return f.read()
+
+
+req("/login", {"user": USER, "password": PASSWORD})
+_, body = req("/")
+csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+check("cookie Secure en HTTPS", all(c.secure for c in jar) == URL.startswith("https"))
+check("bouton de création", 'href="/job/new"' in body)
+
+# --- destination SMB ---
+smb = {"new": "1", "name": "partage", "protocol": "smb", "host": "127.0.0.1", "user": "tester", "smb_share": "backup", "password": "testpass"}
+st, body = req("/dest/save", dict(smb, password=""))
+check("smb sans mot de passe refusé", st == 400 and "mot de passe manquant" in body, body)
+st, body = req("/dest/save", dict(smb, smb_share="//nas/x"))
+check("partage invalide expliqué", st == 400 and "nom du partage seul" in body and "testpass" not in body, body)
+st, body = req("/dest/save", smb)
+check("destination smb créée", st == 200 and "[dest:partage]" in conf(), body)
+check("mot de passe hors de la configuration", "testpass" not in conf())
+check("doublon refusé", req("/dest/save", smb)[0] == 400)
+st, body = req("/dest-test", {"dest": "partage"})
+check("connexion smb réussie", "connexion réussie" in body, body)
+edit = {k: v for k, v in smb.items() if k not in ("new", "password")}
+check("modification sans mot de passe", req("/dest/save", edit)[0] == 200)
+st, body = req("/dest/save", dict(edit, host="10.9.9.9"))
+check("autre serveur : mot de passe redemandé", st == 400 and "saisissez à nouveau" in body and "10.9.9.9" not in conf(), body)
+
+# --- destination SSH : empreinte confirmée par une personne ---
+ssh = {"new": "1", "name": "coffre", "protocol": "ssh", "host": "127.0.0.1", "user": "tester"}
+st, body = req("/dest/save", ssh)
+check("empreinte affichée avant enregistrement", st == 200 and "SHA256:" in body and "[dest:coffre]" not in conf(), body)
+key = re.search(r'name="host_key" value="([^"]+)"', body)
+st, body = req("/dest/save", dict(ssh, host_key=key.group(1) if key else ""))
+check("destination ssh créée", "[dest:coffre]" in conf() and "authorized_keys" in body and "ssh-ed25519" in body, body)
+st, body = req("/dest/save", dict(ssh, name="x", host="-oProxyCommand=x"))
+check("option ssh refusée comme serveur", st == 400 and "[dest:x]" not in conf(), body)
+
+# --- job ---
+job = {"new": "1", "name": "docs", "source": SRC, "d_partage": "yes", "p_partage": "/docs", "mode": "archive", "freq": "weekly",
+       "weekday": "mon", "hour": "04:30", "retention_days": "15", "retries": "0", "retry_delay": "1", "job_timeout": "0", "min_free_mb": "0"}
+st, body = req("/job/save", dict(job, mode="incremental"))
+check("mode impossible en smb expliqué", st == 400 and "incremental impossible" in body and 'value="%s"' % SRC in body, body)
+st, body = req("/job/save", {k: v for k, v in job.items() if k != "d_partage"})
+check("sans destination refusé", st == 400 and "au moins une destination" in body, body)
+st, body = req("/job/save", dict(job, exclude="a\non_failure=touch /tmp/pirate"))
+check("injection de commande refusée", st == 400 and "pirate" not in conf(), body)
+st, body = req("/job/save", dict(job, on_failure="touch /tmp/pirate"))
+check("job créé, hook ignoré", st == 200 and "[docs]" in conf() and "schedule=weekly mon 04:30" in conf() and "pirate" not in conf(), body)
+check("doublon de job refusé", req("/job/save", job)[0] == 400)
+check("page de modification", 'value="04:30"' in req("/job/edit?name=docs")[1])
+req("/action", {"job": "docs", "action": "install"})
+mod = {k: v for k, v in job.items() if k != "new"}
+st, body = req("/job/save", dict(mod, freq="daily", hour="05:00"))
+check("job modifié", st == 200 and "schedule=daily 05:00" in conf(), body)
+check("tâche cron à jour", "déjà à jour" in req("/action", {"job": "docs", "action": "install-preview"})[1])
+st, body = req("/job/save", {k: v for k, v in mod.items() if k != "d_partage"})
+check("retrait de toutes les destinations refusé", st == 400 and "au moins une destination" in body, body)
+req("/action", {"job": "docs", "action": "run"})
+for _ in range(20):
+    time.sleep(1)
+    body = req("/job?name=docs")[1]
+    if ">réussi</span>" in body:
+        break
+check("job créé depuis la page : sauvegarde réussie", ">réussi</span>" in body, body)
+st, body = req("/dest/delete", {"name": "partage"})
+check("destination utilisée conservée", st == 400 and "[dest:partage]" in conf(), body)
+st, body = req("/job/delete", {"name": "docs"})
+check("job supprimé", st == 200 and "[docs]" not in conf(), body)
+req("/dest/delete", {"name": "partage"})
+check("destination supprimée", "[dest:partage]" not in conf())
+good, csrf = csrf, "faux"
+check("création sans CSRF refusée", req("/job/save", job)[0] == 403 and "[docs]" not in conf())
+csrf = good
+
+# --- réglages et mot de passe ---
+st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10"})
+check("réglages enregistrés", st == 200 and "max_parallel=2" in conf() and "web_port=" in conf(), body)
+check("réglage invalide refusé", req("/settings", {"max_parallel": "x", "queue_timeout": "60", "log_retention_days": "10"})[0] == 400)
+new = "nouveau-mot-de-passe"
+check("mot de passe actuel exigé", req("/password", {"current": "faux", "password": new, "again": new})[0] == 400)
+st, body = req("/password", {"current": PASSWORD, "password": new, "again": new})
+check("mot de passe changé", st == 200 and "Mot de passe changé" in body, body)
+check("ancien mot de passe refusé", req("/login", {"user": USER, "password": PASSWORD})[0] == 401)
+check("nouveau mot de passe accepté", req("/login", {"user": USER, "password": new})[0] == 200)
+
+print("web (édition) : %d réussi(s), %d échec(s)" % (passed, failed))
+sys.exit(1 if failed else 0)

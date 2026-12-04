@@ -1,5 +1,11 @@
 # vaultsync-web : serveur de consultation et de pilotage (lancé par vaultsync web start)
-import datetime, hashlib, hmac, html, http.server, os, re, secrets, subprocess, threading, time, urllib.parse
+import hashlib, hmac, http.server, os, re, secrets, socket, ssl, subprocess, sys, threading, time, urllib.parse
+
+# python3 -I ignore le dossier du script : modules voisins chargés explicitement
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import forms
+from ui import BADGES, PROTOCOLS, ago, badge, btn_class, card, esc, icon, link, log_name, pre, result_box, schedule_text, state
 
 SCRIPT = os.environ["VS_SCRIPT"]
 CONFIG = os.environ["VS_CONFIG"]
@@ -7,6 +13,9 @@ PASSWD = os.environ["VS_PASSWD"]
 LOG_DIR = os.environ["VS_LOG_DIR"]
 BIND = os.environ["VS_BIND"]
 PORT = int(os.environ["VS_PORT"])
+TLS = os.environ.get("VS_TLS", "")  # certificat et clé (PEM) ; vide : HTTP
+SECURE = "; Secure" if TLS else ""
+HOST_KEY_RE = re.compile(r"^(ssh|ecdsa|sk)-[A-Za-z0-9@.-]+ [A-Za-z0-9+/=]+$")
 SESSION_IDLE, SESSION_MAX = 1800, 43200
 MAX_FAILS, FAIL_WINDOW, LOCKOUT = 5, 900, 900
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -37,27 +46,15 @@ try:
 except OSError:
     CSS = "body{font-family:system-ui,sans-serif;margin:1em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px}"
 
-BADGES = {
-    # valeur -> (variante, libellé)
-    "success": ("ok", "réussi"), "failure": ("bad", "échec"), "running": ("run", "en cours"),
-    "oui": ("ok", "oui"), "non": ("idle", "non"), "-": ("idle", "jamais lancé"),
-}
-# tracés 24x24, dessinés en ligne (la CSP interdit toute image)
-ICONS = {
-    "jobs": '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/>',
-    "dests": '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
-    "logs": '<path d="M5 6h14M5 12h14M5 18h8"/>',
-    "logout": '<path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/>',
-    "brand": '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/><path d="M12 3.5V9M19.4 16.2 14.6 13.5M4.6 16.2l4.8-2.7"/>',
-}
-PROTOCOLS = {"ssh": "SSH", "sftp": "SFTP", "ftp": "FTP", "ftps": "FTPS", "smb": "SMB"}
-DAYS = {"mon": "lundi", "tue": "mardi", "wed": "mercredi", "thu": "jeudi", "fri": "vendredi", "sat": "samedi", "sun": "dimanche",
-        "1": "lundi", "2": "mardi", "3": "mercredi", "4": "jeudi", "5": "vendredi", "6": "samedi", "7": "dimanche"}
+def vs(args, timeout=900, values=None):
+    """Lance une commande vaultsync ; values (dict) est envoyé sur son entrée, une ligne cle=valeur par champ."""
+    stdin = {"stdin": subprocess.DEVNULL} if values is None else {"input": "".join("%s=%s\n" % kv for kv in values.items())}
+    return vs_raw(args, timeout, stdin)
 
 
-def vs(args, timeout=900):
+def vs_raw(args, timeout, stdin):
     try:
-        p = subprocess.run(["/bin/sh", SCRIPT, "-c", CONFIG] + args, stdin=subprocess.DEVNULL,
+        p = subprocess.run(["/bin/sh", SCRIPT, "-c", CONFIG] + args, **stdin,
                            capture_output=True, text=True, timeout=timeout, env=ENV)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -68,6 +65,11 @@ def jobs():
     rc, out, _ = vs(["list", "--porcelain"], timeout=60)
     keys = ("name", "enabled", "protocol", "schedule", "last_end", "last_status", "last_rc", "cron", "running", "last_log", "mode")
     return [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 10] if rc == 0 else []
+
+
+def messages(err):
+    """Messages d'erreur de vaultsync, sans leur préfixe."""
+    return "\n".join(re.sub(r"^vaultsync\s?: (config \[[^]]*\]: )?", "", l) for l in err.splitlines() if l.strip())
 
 
 def check_password(user, pw):
@@ -83,93 +85,6 @@ def check_password(user, pw):
     algo, it, salt, digest = (found or "pbkdf2_sha256$600000$00$00").split("$")
     calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(it)).hex()
     return found is not None and hmac.compare_digest(calc, digest)
-
-
-def esc(s):
-    return html.escape(str(s), quote=True)
-
-
-# --- composants (le contenu est échappé ici ; les arguments *_html sont du HTML déjà sûr) ---
-def icon(name):
-    return ('<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
-            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">%s</svg>' % ICONS[name])
-
-
-def badge(value, label=None):
-    variant, text = BADGES.get(value, ("idle", value))
-    return '<span class="badge badge-%s">%s</span>' % (variant, esc(text if label is None else label))
-
-
-def state(j):
-    return "running" if j["running"] == "oui" else j["last_status"]
-
-
-def btn_class(kind="secondary"):
-    return "btn btn-" + kind
-
-
-def ago(value):
-    """Date ISO -> « il y a 3 h », date exacte au survol."""
-    try:
-        t = datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S%z")
-    except ValueError:
-        return esc("" if value == "-" else value)
-    s = max(0, int(time.time() - t.timestamp()))
-    if s < 60:
-        text = "à l'instant"
-    elif s < 3600:
-        text = "il y a %d min" % (s // 60)
-    elif s < 86400:
-        text = "il y a %d h" % (s // 3600)
-    else:
-        text = "il y a %d j" % (s // 86400)
-    return '<time datetime="%s" title="%s">%s</time>' % (esc(value), esc(t.strftime("%d/%m/%Y à %H:%M:%S")), esc(text))
-
-
-def schedule_text(s):
-    """« weekly sun 03:00 » -> « Chaque dimanche à 03:00 » ; texte d'origine si la forme est inconnue."""
-    w = s.split()
-    if s == "-":
-        return "Pas de planification"
-    if w[0] == "hourly":
-        return "Chaque heure" + (", à la minute %s" % w[1] if len(w) > 1 else "")
-    if w[0] == "daily" and len(w) == 2:
-        return "Chaque jour à %s" % w[1]
-    if w[0] == "weekly" and len(w) == 3 and w[1] in DAYS:
-        return "Chaque %s à %s" % (DAYS[w[1]], w[2])
-    if w[0] == "monthly" and len(w) == 3:
-        return "Le %s du mois à %s" % (w[1], w[2])
-    return s
-
-
-def log_name(f):
-    """20261202-185454-12.log -> date lisible."""
-    m = re.match(r"(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-\d+(?:\.([a-z-]+))?\.log$", f)
-    if not m:
-        return f
-    y, mo, d, h, mi, s, kind = m.groups()
-    return "%s/%s/%s à %s:%s:%s%s" % (d, mo, y, h, mi, s, " (%s)" % kind if kind else "")
-
-
-def card(title, body_html, extra_html=""):
-    head = '<div class="card-head"><h2>%s</h2>%s</div>' % (esc(title), extra_html) if title else ""
-    return '<section class="card">%s%s</section>' % (head, body_html)
-
-
-def link(href, text):
-    return '<a class="link" href="%s">%s</a>' % (esc(href), esc(text))
-
-
-def pre(text):
-    lines = []
-    for l in text.splitlines():
-        cls = "log-error" if "[ERROR]" in l else "log-warn" if "[WARN]" in l else ""
-        lines.append('<span class="%s">%s</span>' % (cls, esc(l)) if cls else esc(l))
-    return '<pre class="log" tabindex="0">%s</pre>' % ("\n".join(lines) or "Rien à afficher.")
-
-
-def result_box(ok, text):
-    return '<p class="notice notice-%s" role="status">%s</p>' % ("ok" if ok else "bad", esc(text))
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -211,9 +126,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         side = ""
         if sess:
             cur = urllib.parse.urlsplit(self.path).path
-            cur = {"/job": "/", "/log": "/", "/action": "/", "/dest-test": "/dests"}.get(cur, cur)
+            cur = "/dests" if cur.startswith("/dest") else "/" if cur.startswith(("/job", "/log")) and cur != "/logs" or cur == "/action" else cur
             links = "".join('<a class="nav-link" href="%s"%s>%s%s</a>' % (href, ' aria-current="page"' if cur == href else "", icon(ic), label)
-                            for href, ic, label in (("/", "jobs", "Jobs"), ("/dests", "dests", "Destinations"), ("/logs", "logs", "Journal")))
+                            for href, ic, label in (("/", "jobs", "Jobs"), ("/dests", "dests", "Destinations"), ("/logs", "logs", "Journal"), ("/settings", "settings", "Réglages")))
             side = ('<aside class="side">%s<nav class="nav">%s</nav><form class="side-foot" method="post" action="/logout">%s'
                     '<span class="side-user">%s</span><button class="nav-link">%sDéconnexion</button></form></aside>'
                     % (brand, links, self.csrf_field(sess), esc(sess["user"]), icon("logout")))
@@ -248,7 +163,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         if n > 16384:
             return None
-        return {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+        data = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+        # un retour à la ligne ajouterait une clé à la configuration
+        return None if any(re.search(r"[\x00-\x1f\x7f]", v) for v in data.values()) else data
 
     def same_origin(self):
         # https : page placée derrière un reverse proxy TLS
@@ -276,6 +193,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.global_log(sess, q)
         if url.path == "/dests":
             return self.dests_page(sess)
+        if url.path == "/job/new":
+            return self.job_edit(sess, "", {}, new=True)
+        if url.path == "/job/edit":
+            return self.job_edit(sess, q.get("name", ""))
+        if url.path == "/dest/new":
+            return self.dest_edit(sess, "", {}, new=True)
+        if url.path == "/dest/edit":
+            return self.dest_edit(sess, q.get("name", ""), saved="saved" in q)
+        if url.path == "/settings":
+            return self.settings(sess)
         self.page("Introuvable", "<p>Page inconnue.</p>", sess, 404)
 
     def login_page(self, msg="", code=200):
@@ -321,7 +248,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for j in js)
         self.page(title, '%s%s' % (
             '<div class="health"><div class="bar">%s</div><ul class="legend">%s</ul></div>' % (bar, legend) if js else "",
-            card("Jobs", '<ul class="rows">%s</ul>' % (rows or '<li class="empty">Créez la première avec <code>vaultsync setup</code> sur le serveur.</li>'))), sess)
+            card("Jobs", '<ul class="rows">%s</ul>' % (rows or '<li class="empty">Ajoute une destination, puis crée ta première sauvegarde.</li>'))), sess,
+                  actions_html='<a class="%s" href="/job/new">Nouvelle sauvegarde</a>' % btn_class("primary"))
 
     def find_job(self, name):
         if not NAME_RE.match(name or ""):
@@ -357,7 +285,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                   % (self.targets_table(j),
                      card("Exécutions récentes", '<ul class="rows scroll">%s</ul>' % (loglist or '<li class="empty">Aucune exécution pour le moment.</li>')),
                      card("Paramètres", '<dl class="params">%s</dl>' % params if params else pre(err)),
-                     card("Gestion", '<ul class="rows">%s</ul>' % manage)),
+                     card("Gestion", '<ul class="rows">%s</ul>' % manage, '<a class="link" href="/job/edit?name=%s">Modifier</a>' % esc(name))
+                     + self.delete_box(sess, "/job/delete", name, "Supprimer ce job", "Le job et sa tâche cron seront supprimés. Les sauvegardes déjà envoyées sont conservées.")),
                   sess, subtitle_html=summary,
                   actions_html=self.action_button(sess, name, "dry-run", "Simuler") + self.action_button(sess, name, "run", "Lancer maintenant", "primary"))
 
@@ -385,14 +314,147 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cards = []
         for d in self.dests():
             jl = ", ".join(link("/job?name=%s" % n, n) for n in d["jobs"].split(",") if NAME_RE.match(n))
-            cards.append('<section class="card dest" id="%s"><div class="card-head"><div class="min-w-0"><h2>%s</h2><p class="sub">%s, %s</p></div>%s</div>'
+            cards.append('<section class="card dest" id="%s"><div class="card-head"><div class="min-w-0"><h2>%s</h2><p class="sub">%s, %s</p></div><div class="flex flex-wrap gap-2">%s</div></div>'
                          '<dl class="params"><div><dt>Jobs</dt><dd>%s</dd></div><div><dt>Archives</dt><dd>%s</dd></div>'
                          '<div><dt>Empreinte</dt><dd><code>%s</code></dd></div></dl></section>' % (
                              esc(d["name"]), esc(d["name"]), esc(PROTOCOLS.get(d["protocol"], d["protocol"])), esc(d["server"]),
-                             self.dest_button(sess, d["name"]), jl or "aucun",
+                             self.dest_button(sess, d["name"]) + '<a class="%s" href="/dest/edit?name=%s">Modifier</a>' % (btn_class(), esc(d["name"])), jl or "aucun",
                              badge("oui", "chiffrées") if d["encrypt"] == "gpg" else "non chiffrées", esc(d["fingerprint"])))
         self.page("Destinations", '<div class="grid-cards">%s</div>' % "".join(cards) if cards else card("", '<p class="empty">Aucune destination pour le moment.</p>'),
-                  sess, subtitle_html='<p class="summary"><span>Pour en ajouter une : <code>vaultsync dest add &lt;nom&gt;</code> sur le serveur.</span></p>')
+                  sess, actions_html='<a class="%s" href="/dest/new">Nouvelle destination</a>' % btn_class("primary"))
+
+    # --- création, modification, suppression ---
+    def delete_box(self, sess, action, name, label, text):
+        return ('<details class="card"><summary class="card-head">%s</summary><form class="stack p-4" method="post" action="%s">%s'
+                '<input type="hidden" name="name" value="%s"><p>%s</p><button class="%s">Confirmer la suppression</button></form></details>'
+                % (esc(label), action, self.csrf_field(sess), esc(name), esc(text), btn_class("danger")))
+
+    def show_values(self, args):
+        rc, out, err = vs(args, timeout=60)
+        return dict(l.split("=", 1) for l in out.splitlines() if re.match(r"[a-z_]+=", l)) if rc == 0 else None
+
+    def job_edit(self, sess, name, values=None, new=False, error=""):
+        dests = self.dests()
+        if new and not dests:
+            return self.page("Nouvelle sauvegarde", card("", '<div class="stack p-6"><p>Indique d\'abord où envoyer les sauvegardes.</p><p><a class="%s" href="/dest/new">Ajouter une destination</a></p></div>'
+                                                         % btn_class("primary")), sess)
+        if not new:
+            saved = self.show_values(["show", name]) if NAME_RE.match(name) else None
+            if saved is None:
+                return self.page("Job inconnu", result_box(False, "Ce job n'existe pas."), sess, 404)
+            values = dict(saved, **(values or {}))
+        own = not new and not saved.get("destinations")
+        self.page("Nouvelle sauvegarde" if new else "Modifier %s" % name,
+                  (result_box(False, error) if error else "") + forms.job_form(self.csrf_field(sess), name, values, dests, new, own),
+                  sess, 400 if error else 200)
+
+    def job_save(self, sess, data):
+        name, new = data.get("name", ""), data.get("new") == "1"
+        own = not new and not (self.show_values(["show", name]) or {}).get("destinations") if NAME_RE.match(name) else False
+        values = forms.job_values(data, self.dests(), own)
+        if not NAME_RE.match(name):
+            return self.job_edit(sess, name, values, new, "Nom invalide : lettres, chiffres, _ et - uniquement.")
+        rc, _, err = vs(["job", "put"] + (["--new"] if new else []) + [name], 60, values)
+        if rc != 0:
+            return self.job_edit(sess, name, values, new, messages(err))
+        self.log_message("job %s enregistré par %r", name, sess["user"])
+        self.redirect("/job?name=" + name)
+
+    def dest_edit(self, sess, name, values=None, new=False, error="", saved=False):
+        extra = ""
+        if not new:
+            old = self.show_values(["dest", "show", name]) if NAME_RE.match(name) else None
+            if old is None:
+                return self.page("Destination inconnue", result_box(False, "Cette destination n'existe pas."), sess, 404)
+            values = dict(old, **(values or {}))
+            if old.get("smb_mount"):
+                return self.page(name, card("", '<p class="p-4">Partage monté sur le serveur : modifie-le avec <code>vaultsync dest add %s</code>.</p>' % esc(name)), sess)
+            if old.get("protocol") in ("ssh", "sftp"):
+                rc, key, _ = vs(["dest", "pubkey", name], 30)
+                if rc == 0:
+                    extra = card("Clé à autoriser sur le serveur de destination", '<div class="stack p-4"><p>Ajoute cette ligne au fichier '
+                                 '<code>~/.ssh/authorized_keys</code> du compte <strong>%s</strong> :</p>%s</div>' % (esc(old.get("user", "")), pre(key)))
+            extra += self.delete_box(sess, "/dest/delete", name, "Supprimer cette destination", "Son mot de passe enregistré sera effacé. Les sauvegardes déjà envoyées sont conservées.")
+        top = result_box(False, error) if error else result_box(True, "Destination enregistrée. Teste maintenant la connexion.") if saved else ""
+        self.page("Nouvelle destination" if new else name, top + forms.dest_form(self.csrf_field(sess), name, values, new) + extra,
+                  sess, 400 if error else 200, actions_html="" if new else self.dest_button(sess, name))
+
+    def dest_save(self, sess, data):
+        name, new = data.get("name", ""), data.get("new") == "1"
+        values = forms.dest_values(data)
+        shown = {k: v for k, v in values.items() if k not in ("password", "domain")}
+        if not NAME_RE.match(name):
+            return self.dest_edit(sess, name, shown, new, "Nom invalide : lettres, chiffres, _ et - uniquement.")
+        if values["protocol"] in ("ssh", "sftp"):
+            old = "" if new else (self.show_values(["dest", "show", name]) or {}).get("host_key", "")
+            key = data.get("host_key", "")
+            if not HOST_KEY_RE.match(key):
+                rc, out, err = vs(["dest", "scan", "--", values["host"], values["port"] or "22"], 60)
+                if rc != 0:
+                    return self.dest_edit(sess, name, shown, new, messages(err))
+                key, _, fp = out.strip().partition("\t")
+                if key != old:
+                    return self.confirm_key(sess, data, key, fp, bool(old))
+            values["host_key"] = key
+        rc, _, err = vs(["dest", "put"] + (["--new"] if new else []) + [name], 60, values)
+        if rc != 0:
+            return self.dest_edit(sess, name, shown, new, messages(err))
+        self.log_message("destination %s enregistrée par %r", name, sess["user"])
+        self.redirect("/dest/edit?name=%s&saved=1" % name)
+
+    def confirm_key(self, sess, data, key, fp, changed):
+        """Une personne compare l'empreinte avant que la clé du serveur soit enregistrée."""
+        hidden = "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in data.items() if k not in ("password", "domain", "host_key"))
+        warn = result_box(False, "La clé de ce serveur a changé depuis son enregistrement : réinstallation du serveur, ou interception.") if changed else ""
+        self.page("Vérifier le serveur", warn + card("Empreinte de %s" % data.get("host", ""),
+                  '<form class="stack p-6" method="post" action="/dest/save">%s<input type="hidden" name="host_key" value="%s"><p><code>%s</code></p>'
+                  '<p>Compare-la avec celle affichée sur le serveur de destination :</p>%s<div class="flex flex-wrap gap-2">'
+                  '<button class="%s">C\'est la même, enregistrer</button><a class="%s" href="/dests">Annuler</a></div></form>'
+                  % (hidden, esc(key), esc(fp), pre("ssh-keygen -lf /etc/ssh/ssh_host_%s_key.pub" % (
+                      "ed25519" if "ed25519" in key else "ecdsa" if key.startswith("ecdsa") else "rsa")), btn_class("primary"), btn_class())), sess)
+
+    def do_delete(self, sess, data, kind):
+        name = data.get("name", "")
+        if not NAME_RE.match(name):
+            return self.page("Action refusée", result_box(False, "Nom invalide."), sess, 400)
+        rc, _, err = vs(["-y", kind, "rm", name], 60)
+        if rc != 0:
+            return self.page("Suppression refusée", result_box(False, messages(err)), sess, 400)
+        self.log_message("%s %s supprimé par %r", kind, name, sess["user"])
+        self.redirect("/" if kind == "job" else "/dests")
+
+    def settings(self, sess, error="", ok=""):
+        v = self.show_values(["global", "show"]) or {}
+        num = 'type="number" min="%d" required'
+        general = (forms.field("Sauvegardes simultanées", forms.text("max_parallel", v.get("max_parallel", "1"), num % 1)) +
+                   forms.field("Attente maximale d'une place (s)", forms.text("queue_timeout", v.get("queue_timeout", "7200"), num % 0)) +
+                   forms.field("Conserver les logs (jours)", forms.text("log_retention_days", v.get("log_retention_days", "30"), num % 1)))
+        pw = 'type="password" required %s'
+        password = (forms.field("Mot de passe actuel", forms.text("current", "", pw % 'autocomplete="current-password"')) +
+                    forms.field("Nouveau mot de passe", forms.text("password", "", pw % 'minlength="12" autocomplete="new-password"'), "12 caractères minimum") +
+                    forms.field("Confirmation", forms.text("again", "", pw % 'minlength="12" autocomplete="new-password"')))
+        box = lambda title, action, body, button: card(title, '<form class="stack p-6" method="post" action="%s">%s%s<div><button class="%s">%s</button></div></form>'
+                                                       % (action, self.csrf_field(sess), body, btn_class("primary"), button))
+        self.page("Réglages", (result_box(False, error) if error else result_box(True, ok) if ok else "") + '<div class="grid-cards">%s%s</div>' % (
+            box("Sauvegardes", "/settings", general, "Enregistrer"), box("Mot de passe", "/password", password, "Changer le mot de passe")), sess, 400 if error else 200)
+
+    def settings_save(self, sess, data):
+        rc, _, err = vs(["global", "put"], 60, {k: data.get(k, "") for k in ("max_parallel", "queue_timeout", "log_retention_days")})
+        self.settings(sess, messages(err) if rc else "", "Réglages enregistrés.")
+
+    def password_save(self, sess, data):
+        new = data.get("password", "")
+        if not check_password(sess["user"], data.get("current", "")):
+            time.sleep(1)
+            return self.settings(sess, "Mot de passe actuel incorrect.")
+        if len(new) < 12 or new != data.get("again"):
+            return self.settings(sess, "Le nouveau mot de passe doit avoir 12 caractères minimum et être saisi deux fois à l'identique.")
+        rc, _, err = vs_raw(["web", "passwd", sess["user"]], 60, {"input": "%s\n%s\n" % (new, new)})
+        if rc == 0:
+            with lock:  # les autres sessions de ce compte sont fermées
+                for t in [t for t, s in sessions.items() if s["user"] == sess["user"] and s is not sess]:
+                    del sessions[t]
+        self.settings(sess, messages(err) if rc else "", "Mot de passe changé.")
 
     def dest_button(self, sess, name):
         return ('<form class="inline" method="post" action="/dest-test">%s<input type="hidden" name="dest" value="%s">'
@@ -468,7 +530,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(403, "origine refusée", "text/plain; charset=utf-8")
         data = self.form()
         if data is None:
-            return self.send(413, "requête trop grande", "text/plain; charset=utf-8")
+            return self.send(400, "requête invalide", "text/plain; charset=utf-8")
         if path == "/login":
             return self.do_login(data)
         sess = self.session()
@@ -484,6 +546,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_action(sess, data)
         if path == "/dest-test":
             return self.do_dest_test(sess, data)
+        if path in ("/job/delete", "/dest/delete"):
+            return self.do_delete(sess, data, path.split("/")[1])
+        handler = {"/job/save": self.job_save, "/dest/save": self.dest_save,
+                   "/settings": self.settings_save, "/password": self.password_save}.get(path)
+        if handler:
+            return handler(sess, data)
         self.send(404, "inconnu", "text/plain; charset=utf-8")
 
     def do_login(self, data):
@@ -507,7 +575,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             token = secrets.token_urlsafe(32)
             sessions[token] = {"user": user, "csrf": secrets.token_urlsafe(32), "created": now, "last": now}
         self.log_message("connexion de %r", user)
-        self.redirect("/", [("Set-Cookie", "vs_session=%s; Path=/; HttpOnly; SameSite=Strict" % token)])
+        self.redirect("/", [("Set-Cookie", "vs_session=%s; Path=/; HttpOnly; SameSite=Strict%s" % (token, SECURE))])
 
     def do_action(self, sess, data):
         name, action = data.get("job", ""), data.get("action", "")
@@ -552,9 +620,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    tls = None
+
+    def finish_request(self, request, client_address):
+        """Dans le fil de la connexion : un client lent ne bloque pas les autres."""
+        if not self.tls:
+            return super().finish_request(request, client_address)
+        request.settimeout(30)
+        if request.recv(1, socket.MSG_PEEK) != b"\x16":
+            return self.to_https(request)
+        with self.tls.wrap_socket(request, server_side=True) as conn:
+            super().finish_request(conn, client_address)
+
+    def to_https(self, request):
+        """Adresse tapée en http:// : renvoi vers https://"""
+        m = re.search(rb"\r\nHost: *([A-Za-z0-9.:\[\]-]+)\r\n", request.recv(4096), re.I)
+        if m:
+            request.sendall(b"HTTP/1.1 302 Found\r\nLocation: https://%s/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % m.group(1))
+
+    def handle_error(self, request, client_address):
+        print("%s connexion interrompue : %s" % (client_address[0], sys.exc_info()[1]), flush=True)
 
 
 if __name__ == "__main__":
     srv = Server((BIND, PORT), Handler)
+    if TLS:
+        srv.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        srv.tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        srv.tls.load_cert_chain(TLS)
     print("vaultsync-web listening on %s:%d" % (BIND, PORT), flush=True)
     srv.serve_forever()

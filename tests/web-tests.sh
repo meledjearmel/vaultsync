@@ -152,5 +152,31 @@ ok 'contenu du log échappé' grep -q '&lt;b&gt;sauvegarde&lt;/b&gt;' "$TMP/stat
 ok 'aucune balise injectée' sh -c '! grep -q "<b>sauvegarde" "$1"' _ "$TMP/state/web/index.html"
 code 'web static' 0 vs web static
 
+
+# --- création depuis la page, ouverte au réseau en HTTPS, sans configuration au départ ---
+vs web stop >/dev/null 2>&1
+crontab -r 2>/dev/null
+IP=$(hostname -i | cut -d' ' -f1)
+export VAULTSYNC_CONFIG="$TMP/neuf/vaultsync.conf" VAULTSYNC_STATE_DIR="$TMP/state2" VAULTSYNC_LOG_DIR="$TMP/log2"
+unset VAULTSYNC_SSH
+printf 'correct-horse-1\ncorrect-horse-1\n' | vs web passwd admin >/dev/null 2>&1
+printf 'web_bind=127.0.0.1\n' | vs global put
+printf 'web_port=%s\n' "$PORT" >>"$VAULTSYNC_CONFIG"
+code 'web start sans job' 0 vs web start
+ok 'accès réseau expliqué' grep -q 'web bind' "$TMP/out"
+code 'web bind refuse toutes les interfaces' 3 vs web bind 0.0.0.0
+code 'web bind' 0 vs web bind "$IP"
+ok 'HTTPS sur le réseau' grep -q "https://$IP:$PORT/" "$TMP/out"
+ok 'clé TLS en 600' sh -c 'ls -l "$1"/web/tls-*.pem | grep -q "^-rw-------"' _ "$TMP/state2"
+ok 'http renvoyé vers https' python3 -c "
+import http.client
+c = http.client.HTTPConnection('$IP', $PORT, timeout=5); c.request('GET', '/'); r = c.getresponse()
+assert r.status == 302 and r.getheader('Location') == 'https://$IP:$PORT/'"
+python3 "$ROOT/tests/webedit.py" "https://$IP:$PORT" admin correct-horse-1 "$VAULTSYNC_CONFIG" "$TMP/src" >"$TMP/edit.out" 2>&1
+_we=$?
+cat "$TMP/edit.out"
+ok 'création et modification depuis la page' test "$_we" -eq 0
+ok 'aucun mot de passe dans les logs' sh -c '! grep -rqE "testpass|nouveau-mot" "$1"' _ "$TMP/log2"
+
 printf '%s (web) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

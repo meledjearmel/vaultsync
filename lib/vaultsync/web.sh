@@ -84,7 +84,52 @@ print("pbkdf2_sha256$%d$%s$%s" % (it, salt.hex(), hashlib.pbkdf2_hmac("sha256", 
 	printf 'compte %s enregistré dans %s\n' "$_wu" "$WEB_PASSWD"
 }
 
+# Adresse de la page : HTTPS dès qu'elle est ouverte au réseau
+web_url() {
+	case $G_web_bind in
+	127.* | localhost | ::1) _ws=http ;;
+	*) if command -v openssl >/dev/null 2>&1; then _ws=https; else _ws=http; fi ;;
+	esac
+	printf '%s://%s:%s/' "$_ws" "$G_web_bind" "$G_web_port"
+}
+
+# Certificat auto-signé de l'adresse web_bind (créé une fois) ; affiche son chemin
+web_cert() {
+	case $(web_url) in https*) ;; *) return 0 ;; esac
+	_wcf=$WEB_DIR/tls-$G_web_bind.pem
+	if [ ! -s "$_wcf" ]; then
+		case $G_web_bind in *[!0-9.]*) _san=DNS ;; *) _san=IP ;; esac
+		case $G_web_bind in *:*) _san=IP ;; esac
+		openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$G_web_bind" \
+			-addext "subjectAltName=$_san:$G_web_bind" -keyout "$_wcf.key" -out "$_wcf.crt" 2>/dev/null &&
+			cat "$_wcf.key" "$_wcf.crt" >"$_wcf"
+		rm -f "$_wcf.key" "$_wcf.crt"
+		[ -s "$_wcf" ] || { rm -f "$_wcf"; return 1; }
+	fi
+	printf '%s' "$_wcf"
+}
+
+# Ouvre la page sur une adresse du serveur, puis la redémarre si elle tourne
+web_bind() { # adresse
+	[ -n "$1" ] || die "$E_USAGE" "usage : $PROG web bind <adresse IP du serveur> (127.0.0.1 : cette machine seulement)"
+	v_host "$1" || exit "$E_USAGE"
+	printf 'web_bind=%s\n' "$1" | cmd_global put || exit "$E_CONFIG"
+	global_load
+	if _wp=$(web_running); then
+		kill "$_wp"
+		sleep 1
+		rm -f "$WEB_PID"
+		web_start
+	else
+		printf 'enregistré ; lancez : %s web start\n' "$PROG"
+	fi
+}
+
 web_start() {
+	if [ ! -f "$CONFIG_FILE" ]; then
+		# premier démarrage : tout peut être créé depuis la page
+		mkdir -p "$(dirname -- "$CONFIG_FILE")" && : >"$CONFIG_FILE"
+	fi
 	config_require_valid
 	ensure_dirs
 	web_paths
@@ -94,17 +139,18 @@ web_start() {
 	fi
 	[ -s "$WEB_PASSWD" ] || die "$E_CONFIG" "aucun compte : lancez d'abord '$PROG web passwd'"
 	if _wp=$(web_running); then
-		printf 'déjà démarré (PID %s) : http://%s:%s/\n' "$_wp" "$G_web_bind" "$G_web_port"
+		printf 'déjà démarré (PID %s) : %s\n' "$_wp" "$(web_url)"
 		return 0
 	fi
 	mkdir -p "$WEB_DIR"
 	[ -f "$SHARE_DIR/web/server.py" ] || die "$E_DEPS" "serveur web introuvable : $SHARE_DIR/web/server.py (VAULTSYNC_SHAREDIR)"
-	cp "$SHARE_DIR/web/server.py" "$WEB_PY"
+	cp "$SHARE_DIR"/web/*.py "$WEB_DIR/"
+	_tls=$(web_cert) || die "$E_GENERIC" "création du certificat HTTPS impossible"
 	cp "$SHARE_DIR/web/style.css" "$WEB_DIR/style.css" 2>/dev/null || warn "style.css absent : page web sans mise en forme"
 	_wl0=$(wc -l 2>/dev/null <"$LOG_DIR/web.log" || echo 0)
-	chmod 600 "$WEB_PY"
+	chmod 600 "$WEB_DIR"/*.py
 	VS_SCRIPT=$(self_path) VS_CONFIG=$(abs_path "$CONFIG_FILE") VS_PASSWD=$WEB_PASSWD \
-		VS_LOG_DIR=$LOG_DIR VS_BIND=$G_web_bind VS_PORT=$G_web_port \
+		VS_LOG_DIR=$LOG_DIR VS_BIND=$G_web_bind VS_PORT=$G_web_port VS_TLS=$_tls \
 		VAULTSYNC_LOG_DIR=$LOG_DIR VAULTSYNC_STATE_DIR=$STATE_DIR \
 		nohup "$PYTHON" -I "$WEB_PY" >>"$LOG_DIR/web.log" 2>&1 </dev/null &
 	printf '%s\n' "$!" >"$WEB_PID"
@@ -113,10 +159,18 @@ web_start() {
 		sleep 1
 		if tail -n +"$((_wl0 + 1))" "$LOG_DIR/web.log" 2>/dev/null | grep -q "^vaultsync-web listening" && web_running >/dev/null; then
 			log INFO "web : démarré sur $G_web_bind:$G_web_port"
-			printf 'page web : http://%s:%s/ (PID %s)\n' "$G_web_bind" "$G_web_port" "$(cat "$WEB_PID")"
+			printf 'page web : %s (PID %s)\n' "$(web_url)" "$(cat "$WEB_PID")"
 			case $G_web_bind in
 			127.* | localhost | ::1)
-				printf 'accessible depuis cette machine seulement ; pour le réseau local, dans [global] de %s :\n  web_bind=ADRESSE_IP_DU_SERVEUR\npuis %s web stop et %s web start\n' "$CONFIG_FILE" "$PROG" "$PROG"
+				printf 'accessible depuis cette machine seulement ; pour le réseau local : %s web bind ADRESSE_IP_DU_SERVEUR\n' "$PROG"
+				;;
+			*)
+				if [ -n "$_tls" ]; then
+					printf 'certificat auto-signé (le navigateur affichera un avertissement) :\n  %s\n' \
+						"$(openssl x509 -noout -fingerprint -sha256 -in "$_tls")"
+				else
+					warn "openssl absent : la page est servie en HTTP, les mots de passe circulent en clair"
+				fi
 				;;
 			esac
 			return 0
@@ -220,7 +274,7 @@ cmd_web() {
 	status)
 		global_load
 		if _wp=$(web_running); then
-			printf 'démarré (PID %s) : http://%s:%s/\n' "$_wp" "$G_web_bind" "$G_web_port"
+			printf 'démarré (PID %s) : %s\n' "$_wp" "$(web_url)"
 			if web_boot_active; then printf 'démarrage au boot : actif\n'; fi
 		else
 			printf 'arrêté\n'
@@ -229,11 +283,12 @@ cmd_web() {
 		fi
 		;;
 	passwd) web_passwd "${2:-}" ;;
+	bind) web_bind "${2:-}" ;;
 	static)
 		config_require_valid
 		web_static
 		;;
-	*) die "$E_USAGE" "usage : $PROG web start|stop|status|enable|disable|passwd [user]|static" ;;
+	*) die "$E_USAGE" "usage : $PROG web start|stop|status|enable|disable|bind <adresse>|passwd [user]|static" ;;
 	esac
 }
 

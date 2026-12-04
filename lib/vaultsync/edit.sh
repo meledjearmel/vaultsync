@@ -1,0 +1,178 @@
+# shellcheck shell=sh
+# vaultsync : création et modification sans question (utilisées par la page web)
+# Chargé par bin/vaultsync ; ne pas exécuter directement.
+#
+# Les valeurs arrivent sur l'entrée standard, une ligne cle=valeur par champ ;
+# les clés absentes gardent leur valeur. Ne sont jamais modifiables par ici :
+# les hooks (commandes exécutées), les chemins de clés SSH et les montages.
+
+EDIT_JOB_KEYS='destinations source mode schedule retention_days delete exclude gpg gpg_recipient retries retry_delay retry_backoff job_timeout min_free_mb'
+EDIT_DEST_KEYS='protocol host user port smb_share tls_verify host_key encrypt gpg_recipient password domain'
+EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind'
+
+edit_read() { # clés_autorisées -> variables E_cle ; E_KEYS = clés reçues
+	E_KEYS=''
+	while IFS= read -r _el || [ -n "$_el" ]; do
+		[ -n "$_el" ] || continue
+		_ek=${_el%%=*}
+		case $_ek in '' | *[!a-z_]*) die "$E_USAGE" "ligne invalide (attendu cle=valeur)" ;; esac
+		case " $1 " in
+		*" $_ek "*) ;;
+		*) die "$E_USAGE" "champ non modifiable : $_ek" ;;
+		esac
+		eval "E_$_ek=\${_el#*=}"
+		E_KEYS="$E_KEYS $_ek"
+	done
+}
+
+edit_config_ready() {
+	[ -f "$CONFIG_FILE" ] || return 0
+	config_perm_check
+	config_syntax_check || die "$E_CONFIG" "corrigez d'abord la configuration : $CONFIG_FILE"
+}
+
+# Met à jour la ligne cron d'un job déjà planifié (ou la retire)
+cron_refresh() { # job [drop]
+	cron_active "$1" || return 0
+	SELF=$(self_path)
+	CONFIG_ABS=$(abs_path "$CONFIG_FILE")
+	_cr=$(mktemp) || return 1
+	crontab_read | cron_unmarked "$1" >"$_cr"
+	if [ "${2:-}" != drop ] && job_load "$1" && [ -n "$J_schedule" ]; then
+		cron_line >>"$_cr" || { rm -f "$_cr"; return 1; }
+	fi
+	crontab_write "$_cr"
+	_crc=$?
+	rm -f "$_cr"
+	return "$_crc"
+}
+
+cmd_job() {
+	_sub=${1:-}
+	[ $# -gt 0 ] && shift
+	_create=0
+	if [ "${1:-}" = --new ]; then _create=1; shift; fi
+	{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG job put [--new] <job> | job rm <job> (nom : lettres, chiffres, _ et -)"
+	edit_config_ready
+	case $_sub in
+	put)
+		if job_load "$1" 2>/dev/null; then
+			[ "$_create" -eq 0 ] || die "$E_CONFIG" "le job $1 existe déjà"
+		else
+			[ "$_create" -eq 1 ] || die "$E_NOJOB" "job inconnu : $1"
+		fi
+		edit_read "$EDIT_JOB_KEYS"
+		for _ek in $E_KEYS; do eval "J_$_ek=\$E_$_ek"; done
+		if [ -z "$J_destinations$J_protocol" ]; then
+			die "$E_CONFIG" "choisissez au moins une destination"
+		fi
+		_blk=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
+		job_block >"$_blk"
+		config_put_job "$_blk" || { rm -f "$_blk"; die "$E_CONFIG" "job refusé : configuration inchangée"; }
+		rm -f "$_blk"
+		cron_refresh "$1" || warn "ligne cron non mise à jour : relancez '$PROG install $1'"
+		log INFO "job $1 enregistré"
+		;;
+	rm)
+		job_load "$1" 2>/dev/null || die "$E_NOJOB" "job inconnu : $1"
+		lock_holder "$LOCK_DIR/job.$1" >/dev/null && die "$E_LOCKED" "le job $1 est en cours : attendez sa fin"
+		confirm "Supprimer le job $1 (les sauvegardes déjà envoyées sont conservées) ?" || exit "$E_GENERIC"
+		cron_refresh "$1" drop || die "$E_GENERIC" "écriture du crontab impossible : job conservé"
+		config_remove_section "$1" || die "$E_GENERIC" "écriture de la configuration impossible"
+		rm -f "$STATUS_DIR/$1"
+		log INFO "job $1 supprimé"
+		;;
+	*) die "$E_USAGE" "usage : $PROG job put|rm <job>" ;;
+	esac
+}
+
+cmd_dest_put() { # [--new] nom
+	_create=0
+	if [ "${1:-}" = --new ]; then _create=1; shift; fi
+	{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "nom de destination invalide (lettres, chiffres, _ et -)"
+	edit_config_ready
+	job_load '' 2>/dev/null
+	if dest_load "$1"; then
+		[ "$_create" -eq 0 ] || die "$E_CONFIG" "la destination $1 existe déjà"
+	else
+		[ "$_create" -eq 1 ] || die "$E_NOJOB" "destination inconnue : $1"
+	fi
+	[ -z "$J_smb_mount" ] || die "$E_CONFIG" "partage monté : modifiez-le avec '$PROG dest add $1'"
+	_before="$J_protocol $J_host $J_port $J_user $J_tls_verify"
+	E_password=''; E_domain=''
+	edit_read "$EDIT_DEST_KEYS"
+	for _ek in $E_KEYS; do
+		case $_ek in
+		password | domain) ;;
+		host_key | encrypt | gpg_recipient) eval "D_$_ek=\$E_$_ek" ;;
+		*) eval "J_$_ek=\$E_$_ek" ;;
+		esac
+	done
+	_sf=''
+	case $J_protocol in
+	ssh | sftp)
+		J_secrets_file=''; J_smb_share=''
+		J_ssh_key=${J_ssh_key:-$HOME/.ssh/vaultsync_ed25519}
+		key_ensure "$J_ssh_key" || exit "$E_GENERIC"
+		;;
+	ftps | smb)
+		J_ssh_key=''; D_host_key=''
+		[ "$J_protocol" = smb ] || J_smb_share=''
+		_sf=${J_secrets_file:-$(secrets_default "$1")}
+		J_secrets_file=$_sf
+		if [ -z "$E_password" ]; then
+			[ -f "$_sf" ] || die "$E_CONFIG" "mot de passe manquant"
+			# sinon le mot de passe enregistré partirait vers un autre serveur
+			[ "$_before" = "$J_protocol $J_host $J_port $J_user $J_tls_verify" ] ||
+				die "$E_CONFIG" "connexion modifiée : saisissez à nouveau le mot de passe"
+		else
+			mkdir -p "$(dirname -- "$_sf")"
+			rm -f "$_sf.old"
+			[ -f "$_sf" ] && mv -f "$_sf" "$_sf.old"
+			{
+				printf 'password=%s\n' "$E_password"
+				[ -n "$E_domain" ] && printf 'domain=%s\n' "$E_domain"
+			} >"$_sf"
+			chmod 600 "$_sf"
+		fi
+		;;
+	*) die "$E_CONFIG" "protocole attendu : ssh, sftp, ftps ou smb" ;;
+	esac
+	_blk=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
+	dest_block >"$_blk"
+	if ! config_put_section "dest:$1" "$_blk" "dest_validate $1"; then
+		rm -f "$_blk"
+		if [ -n "$E_password" ] && [ -n "$_sf" ]; then
+			rm -f "$_sf"
+			[ -f "$_sf.old" ] && mv -f "$_sf.old" "$_sf"
+		fi
+		die "$E_CONFIG" "destination refusée : configuration inchangée"
+	fi
+	rm -f "$_blk"
+	[ -n "$_sf" ] && rm -f "$_sf.old"
+	log INFO "destination $1 enregistrée"
+}
+
+cmd_global() {
+	edit_config_ready
+	global_load
+	case ${1:-} in
+	show)
+		for _ek in $EDIT_GLOBAL_KEYS; do eval "printf '%s=%s\\n' $_ek \"\$G_$_ek\""; done
+		;;
+	put)
+		edit_read "$EDIT_GLOBAL_KEYS"
+		_blk=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
+		{
+			printf '[global]\n'
+			[ -f "$CONFIG_FILE" ] && config_dump global | awk -F= -v k="$E_KEYS " 'index(k, " " $1 " ") == 0'
+			for _ek in $E_KEYS; do eval "printf '%s=%s\\n' $_ek \"\$E_$_ek\""; done
+		} >"$_blk"
+		config_put_section global "$_blk" 'global_load && global_validate' ||
+			{ rm -f "$_blk"; die "$E_CONFIG" "réglages refusés : configuration inchangée"; }
+		rm -f "$_blk"
+		log INFO "réglages enregistrés"
+		;;
+	*) die "$E_USAGE" "usage : $PROG global show|put" ;;
+	esac
+}

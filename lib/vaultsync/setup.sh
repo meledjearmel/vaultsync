@@ -371,16 +371,20 @@ cmd_setup() {
 # Génère une clé ed25519 sans phrase de passe (utilisable par cron), la
 # déploie avec ssh-copy-id (mot de passe distant demandé une seule fois) et
 # l'enregistre dans le job (ssh_key).
+key_ensure() { # fichier : clé réutilisée ou générée
+	if [ -f "$1" ]; then
+		printf 'clé existante réutilisée : %s\n' "$1" >&2
+		return 0
+	fi
+	mkdir -p "$(dirname -- "$1")"
+	ssh-keygen -q -t ed25519 -N '' -C "vaultsync@$(uname -n)" -f "$1" ||
+		{ warn "ssh-keygen en échec"; return "$E_GENERIC"; }
+	printf 'clé générée : %s\n' "$1" >&2
+}
+
 keygen_deploy() { # job chargé dans J_*
 	_key=${J_ssh_key:-$HOME/.ssh/vaultsync_ed25519}
-	if [ -f "$_key" ]; then
-		printf 'clé existante réutilisée : %s\n' "$_key" >&2
-	else
-		mkdir -p "$(dirname -- "$_key")"
-		ssh-keygen -q -t ed25519 -N '' -C "vaultsync@$(uname -n)" -f "$_key" ||
-			{ warn "ssh-keygen en échec"; return "$E_GENERIC"; }
-		printf 'clé générée : %s\n' "$_key" >&2
-	fi
+	key_ensure "$_key" || return
 	printf 'déploiement sur %s@%s (le mot de passe distant peut être demandé)...\n' "$J_user" "$J_host" >&2
 	set -- -i "$_key.pub"
 	[ -n "$J_port" ] && set -- "$@" -p "$J_port"

@@ -68,7 +68,7 @@ h2{font-size:1rem;font-weight:600}
 .link{color:var(--accent);font-weight:550}.link:hover{text-decoration:underline;text-underline-offset:.2em}
 .sub{color:var(--muted);font-size:.8125rem;overflow-wrap:anywhere}
 .input{min-height:2.25rem;min-width:0;padding:.375rem .75rem;border:1px solid var(--control);border-radius:.5rem;background:var(--surface)}
-.field{display:grid;gap:.375rem;font-weight:500}
+.field{display:grid;align-content:start;gap:.375rem;font-weight:500}
 .filters{display:flex;flex-wrap:wrap;gap:.5rem;padding:.75rem}
 .log{max-height:70vh;overflow:auto;padding:1rem 1.25rem;background:var(--log);color:var(--log-ink);font:.8125rem/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .log-error{color:#ff9a9a}.log-warn{color:#f0c674}
@@ -102,14 +102,37 @@ h2{font-size:1rem;font-weight:600}
 .dest:target{border-color:var(--accent)}
 .grid-cards{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr))}
 
+/* --- formulaires --- */
+.form{max-width:44rem}
+.field small{font-weight:400}
+fieldset{margin:0;padding:0;border:0;min-width:0}legend{padding:0;margin-bottom:.375rem}
+.fields{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))}
+.check{display:flex;align-items:center;gap:.5rem;cursor:pointer}
+.check input{width:1.125rem;height:1.125rem;accent-color:var(--accent)}
+.target-row{display:grid;gap:.5rem;padding:.5rem 0;font-weight:400}
+.target-row+.target-row{border-top:1px solid var(--line)}
+summary{cursor:pointer;font-weight:550}
+details.card:not([open]) summary{border-bottom:0}
+/* seuls les champs utiles au choix fait sont affichés */
+@supports selector(:has(a)){
+	.form .if-weekly,.form .if-monthly,.form .if-hourly,.form .if-cron,.form .if-time,.form .if-smb,.form .if-password,.form .if-ftps,.form .if-encrypt{display:none}
+	.form:has(option[value=weekly]:checked) :is(.if-weekly,.if-time),.form:has(option[value=monthly]:checked) :is(.if-monthly,.if-time),
+	.form:has(option[value=daily]:checked) .if-time,.form:has(option[value=hourly]:checked) .if-hourly,.form:has(option[value=cron]:checked) .if-cron,
+	.form:has(option[value=smb]:checked) :is(.if-smb,.if-password),.form:has(option[value=ftps]:checked) :is(.if-ftps,.if-password),
+	.form:has([name=encrypt]:checked) .if-encrypt{display:grid}
+}
+
 /* --- utilitaires --- */
+.pt-4{padding-top:1rem}
 .flex{display:flex}.flex-wrap{flex-wrap:wrap}.grow{flex:1 1 12rem}.gap-2{gap:.5rem}.inline{display:inline}
 .min-w-0{min-width:0}.p-4{padding:1rem}.p-6{padding:1.5rem}
 .text-warn{color:var(--warn)}
 .stack{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-content:start}
 .split{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem}
 
+@media (max-width:30rem){.nav{justify-content:space-between}.nav .nav-link{padding:.5rem}.nav svg{display:none}}
 @media (min-width:48rem){
+	.target-row{grid-template-columns:8rem minmax(0,1fr) minmax(0,1fr);align-items:center}
 	.job{grid-template-columns:minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,1fr) auto}
 	.job>:nth-child(2),.job>form{order:0}.job>.job-last{justify-self:start}
 	.target{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr)}

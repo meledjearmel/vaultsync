@@ -411,6 +411,18 @@ cmd_dest() {
 		printf 'utilisée par : %s\n' "$(dest_users "$1" | tr '\n' ' ')"
 		;;
 	add) cmd_dest_add "$@" ;;
+	put) cmd_dest_put "$@" ;;
+	scan) # hôte [port] : « type clé<TAB>empreinte »
+		[ "${1:-}" = -- ] && shift
+		{ v_host "${1:-}" && v_port "${2:-}"; } || exit "$E_USAGE"
+		_k=$(host_key_scan "$1" "${2:-}") || die "$E_PRECHECK" "serveur $1 injoignable en SSH : vérifiez l'adresse et le port"
+		printf '%s\t%s\n' "$_k" "$(host_key_fingerprint "$_k")"
+		;;
+	pubkey)
+		{ [ $# -eq 1 ] && dest_exists "$1"; } || die "$E_USAGE" "usage : $PROG dest pubkey <nom>"
+		dest_load "$1"
+		cat "${J_ssh_key:-$HOME/.ssh/vaultsync_ed25519}.pub"
+		;;
 	rm)
 		[ $# -eq 1 ] || die "$E_USAGE" "usage : $PROG dest rm <nom>"
 		config_require_valid

@@ -69,6 +69,8 @@ fi
 . "$LIB_DIR/web.sh"
 # shellcheck source=lib/vaultsync/dest.sh
 . "$LIB_DIR/dest.sh"
+# shellcheck source=lib/vaultsync/edit.sh
+. "$LIB_DIR/edit.sh"
 
 usage() {
 	cat <<EOF
@@ -92,8 +94,10 @@ Commandes :
   deps [--check]        vérifie (et installe après confirmation) les dépendances
   web start|stop|status page web de consultation et de pilotage (python3)
   web enable|disable    démarre (ou non) la page web au démarrage du serveur
+  web bind <adresse>    rend la page accessible depuis le réseau (en HTTPS)
   web passwd [user]     crée ou change un compte de la page web
   web static            génère la page HTML statique (repli sans python3)
+  job rm <job>          supprime un job et sa tâche cron
   enable|disable <job>  active ou désactive un job
   show <job>            affiche les paramètres du job (secrets masqués)
 
@@ -148,6 +152,8 @@ main() {
 	uninstall) cmd_uninstall "$@" ;;
 	deps) cmd_deps "$@" ;;
 	dest) cmd_dest "$@" ;;
+	job) cmd_job "$@" ;;
+	global) cmd_global "$@" ;;
 	web) cmd_web "$@" ;;
 	enable | disable)
 		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"
