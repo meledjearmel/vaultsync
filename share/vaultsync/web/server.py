@@ -470,7 +470,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         num = 'type="number" min="%d" required'
         general = (forms.field("Sauvegardes simultanées", forms.text("max_parallel", v.get("max_parallel", "1"), num % 1)) +
                    forms.field("Attente maximale d'une place (s)", forms.text("queue_timeout", v.get("queue_timeout", "7200"), num % 0)) +
-                   forms.field("Conserver les logs (jours)", forms.text("log_retention_days", v.get("log_retention_days", "30"), num % 1)))
+                   forms.field("Conserver les logs (jours)", forms.text("log_retention_days", v.get("log_retention_days", "30"), num % 1)) +
+                   forms.check("catchup", "Rattraper au démarrage les sauvegardes manquées (serveur éteint à l'heure prévue)", v.get("catchup", "yes") == "yes"))
         alerts = (forms.field("Notification (ntfy ou webhook)", forms.text("notify_url", v.get("notify_url", ""), 'type="url" placeholder="https://ntfy.sh/mon-sujet-secret"'),
                               "Reçoit un message à chaque alerte ; vide : aucune") +
                   forms.field("E-mail", forms.text("notify_email", v.get("notify_email", ""), 'type="email" placeholder="admin@example.com"'),
@@ -505,7 +506,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.settings(sess, messages(err) if rc else "", "Notification de test envoyée : vérifie qu'elle est bien arrivée.")
 
     def settings_save(self, sess, data):
-        rc, _, err = vs(["global", "put"], 60, {k: data.get(k, "") for k in ("max_parallel", "queue_timeout", "log_retention_days")})
+        rc, _, err = vs(["global", "put"], 60, dict({k: data.get(k, "") for k in ("max_parallel", "queue_timeout", "log_retention_days")}, catchup=forms.yes(data, "catchup")))
         self.settings(sess, messages(err) if rc else "", "Réglages enregistrés.")
 
     def password_save(self, sess, data):

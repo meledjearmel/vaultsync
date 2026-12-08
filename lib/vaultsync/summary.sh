@@ -49,38 +49,6 @@ summary_text() {
 	done
 }
 
-summary_cron_line() {
-	hhmm_ok "$G_summary_time" || return 1
-	_h=${G_summary_time%:*} _m=${G_summary_time#*:}
-	_env=''
-	for _ev in VAULTSYNC_LOG_DIR VAULTSYNC_STATE_DIR; do
-		eval "_evv=\${$_ev:-}"
-		[ -n "$_evv" ] && _env="$_env$_ev=$(squote "$_evv") "
-	done
-	printf '%d %d * * * %s/bin/sh %s -q -c %s summary --send >/dev/null # %s\n' "${_m#0}" "${_h#0}" \
-		"$_env" "$(squote "$(self_path)")" "$(squote "$(abs_path "$CONFIG_FILE")")" "$SUMMARY_MARKER"
-}
-
-# Met la ligne cron du résumé en accord avec les réglages (ajout, horaire, retrait)
-summary_cron_refresh() {
-	command -v crontab >/dev/null 2>&1 || return 0
-	_sc=$(mktemp) || return 1
-	crontab_read >"$_sc"
-	awk -v m="$SUMMARY_MARKER" '!(!/^[ \t]*#/ && $(NF - 1) == "#" && $NF == m)' "$_sc" >"$_sc.new"
-	if [ -n "$G_summary_time" ] && [ -n "$G_notify_url$G_notify_email" ]; then
-		summary_cron_line >>"$_sc.new" || { rm -f "$_sc" "$_sc.new"; return 1; }
-	fi
-	if cmp -s "$_sc" "$_sc.new"; then
-		rm -f "$_sc" "$_sc.new"
-		return 0
-	fi
-	crontab_write "$_sc.new"
-	_scr=$?
-	rm -f "$_sc" "$_sc.new"
-	[ "$_scr" -eq 0 ] && log INFO "résumé quotidien : crontab mis à jour (${G_summary_time:-retiré})"
-	return "$_scr"
-}
-
 cmd_summary() { # [--send]
 	case ${1:-} in '' | --send) ;; *) die "$E_USAGE" "usage : $PROG summary [--send]" ;; esac
 	config_perm_check

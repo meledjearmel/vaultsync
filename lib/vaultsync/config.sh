@@ -95,6 +95,7 @@ global_defaults() {
 	G_notify_email=''
 	G_notify_on=failure
 	G_summary_time=''
+	G_catchup=yes
 }
 
 global_load() {
@@ -115,6 +116,7 @@ global_load() {
 		notify_email) G_notify_email=$_v ;;
 		notify_on) G_notify_on=$_v ;;
 		summary_time) G_summary_time=$_v ;;
+		catchup) G_catchup=$_v ;;
 		esac
 	done <<EOF
 $(config_dump global)
@@ -235,6 +237,7 @@ global_validate() {
 	if [ -n "$G_summary_time" ] && ! hhmm_ok "$G_summary_time"; then
 		warn "config [global]: summary_time doit être une heure HH:MM (ex. 08:00)"; _ge=1
 	fi
+	case $G_catchup in yes | no) ;; *) warn "config [global]: catchup doit valoir yes ou no"; _ge=1 ;; esac
 	return "$_ge"
 }
 

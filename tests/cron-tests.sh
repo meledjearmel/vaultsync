@@ -129,5 +129,43 @@ ok 'autre outil intact' sh -c 'crontab -l | grep -q "autre outil"'
 ok 'commentaire intact' sh -c 'crontab -l | grep -qx "# mon commentaire"'
 code 'uninstall nom invalide' 2 vs -y uninstall '../x'
 
+# --- rattrapage au démarrage ---
+sed -i "s|^source=.*|source=$TMP/src|" "$VAULTSYNC_CONFIG"
+vs -y uninstall >/dev/null 2>&1
+code 'install pour rattrapage' 0 vs -y install
+ok 'ligne @reboot de rattrapage' sh -c 'crontab -l | grep -q "^@reboot sleep 120; .* catchup >/dev/null # vaultsync:catchup$"'
+code 'run web' 0 vs run web
+ok 'heure de début enregistrée' grep -q '^last_start_epoch=[0-9]' "$VAULTSYNC_STATE_DIR/status/web"
+code 'rien à rattraper juste après un passage' 0 vs catchup
+ok 'message rien à rattraper' grep -q 'rien à rattraper' "$TMP/out"
+OLD=$(($(date +%s) - 3 * 86400))
+sed -i "s/^last_start_epoch=.*/last_start_epoch=$OLD/" "$VAULTSYNC_STATE_DIR/status/web"
+code 'rattrapage après 3 jours éteint' 0 vs catchup
+ok 'web rattrapé' grep -qx 'rattrapage : web' "$TMP/out"
+ok 'expression cron non rattrapée' sh -c '! grep -q "rattrapage : db" "$1"' _ "$TMP/out"
+ok 'nouveau passage enregistré' test "$(sed -n 's/^last_start_epoch=//p' "$VAULTSYNC_STATE_DIR/status/web")" -gt "$OLD"
+code 'une seule fois' 0 vs catchup
+ok 'plus rien à rattraper' grep -q 'rien à rattraper' "$TMP/out"
+sed -i '/^last_start_epoch=/d' "$VAULTSYNC_STATE_DIR/status/web"
+code 'statut ancien format : pas de rattrapage' 0 vs catchup
+ok 'ancien format ignoré' grep -q 'rien à rattraper' "$TMP/out"
+sched() { TZ=UTC VAULTSYNC_LIB=1 sh -c 'VAULTSYNC_LIBDIR=${1%/bin/vaultsync}/lib/vaultsync; . "$1"; schedule_prev "$2" "$(date -d "$3" +%s)"' _ "$SCRIPT" "$1" "$2"; }
+exp() { TZ=UTC date -d "$1" +%s; }
+ok 'précédent : daily' test "$(sched 'daily 02:00' '2026-12-08 01:00')" = "$(exp '2026-12-07 02:00')"
+ok 'précédent : daily même jour' test "$(sched 'daily 02:00' '2026-12-08 05:00')" = "$(exp '2026-12-08 02:00')"
+ok 'précédent : weekly' test "$(sched 'weekly mon 03:00' '2026-12-08 01:00')" = "$(exp '2026-12-07 03:00')"
+ok 'précédent : weekly semaine d avant' test "$(sched 'weekly tue 03:00' '2026-12-08 01:00')" = "$(exp '2026-12-01 03:00')"
+ok 'précédent : monthly' test "$(sched 'monthly 8 05:00' '2026-12-08 01:00')" = "$(exp '2026-11-08 05:00')"
+ok 'précédent : hourly' test "$(sched 'hourly 15' '2026-12-08 01:00')" = "$(exp '2026-12-08 00:15')"
+ok 'précédent : hourly sans minute' test "$(sched 'hourly' '2026-12-08 01:30')" = "$(exp '2026-12-08 01:00')"
+ok 'précédent : cron libre non calculé' sh -c '! [ -n "$1" ]' _ "$(sched 'cron 0 2 * * *' '2026-12-08 01:00')"
+code 'catchup=no' 0 sh -c 'echo catchup=no | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+ok 'ligne de rattrapage retirée' sh -c '! crontab -l | grep -q vaultsync:catchup'
+code 'catchup=peut-être refusé' 3 sh -c 'echo catchup=oui | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+code 'catchup=yes' 0 sh -c 'echo catchup=yes | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+ok 'ligne de rattrapage remise' sh -c 'crontab -l | grep -q vaultsync:catchup'
+code 'uninstall de tous les jobs' 0 vs -y uninstall
+ok 'rattrapage retiré avec le dernier job' sh -c '! crontab -l 2>/dev/null | grep -q vaultsync'
+
 printf '%s (cron) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

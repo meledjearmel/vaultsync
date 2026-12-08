@@ -132,6 +132,9 @@ csrf = good
 # --- réglages et mot de passe ---
 st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10"})
 check("réglages enregistrés", st == 200 and "max_parallel=2" in conf() and "web_port=" in conf(), body)
+check("case décochée : rattrapage désactivé", "catchup=no" in conf())
+st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10", "catchup": "yes"})
+check("case cochée : rattrapage activé", st == 200 and "catchup=yes" in conf() and 'name="catchup" value="yes" checked' in body, body)
 check("réglage invalide refusé", req("/settings", {"max_parallel": "x", "queue_timeout": "60", "log_retention_days": "10"})[0] == 400)
 st, body = req("/alerts", {"notify_url": "https://ntfy.sh/a;touch /tmp/pirate", "notify_email": "", "notify_on": "failure"})
 check("alerte avec commande refusée", st == 400 and "pirate" not in conf(), body)

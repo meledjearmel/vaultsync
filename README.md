@@ -428,6 +428,7 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `notify_email` | | e-mail prévenu à chaque alerte |
 | `notify_on` | `failure` | `failure` ou `always` |
 | `summary_time` | | heure du résumé quotidien (`HH:MM`) |
+| `catchup` | `yes` | au démarrage, lance les sauvegardes manquées pendant que la machine était éteinte |
 
 ### Clés d'un job
 
@@ -505,6 +506,7 @@ vaultsync [options] <commande> [arguments]
 | `check` | valide la configuration |
 | `restore list <job>` | points de restauration de chaque destination |
 | `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |
+| `catchup` | lance une fois chaque job installé dont l'horaire prévu est passé sans exécution |
 | `summary [--send]` | résumé de toutes les sauvegardes ; `--send` l'envoie par les notifications |
 | `notify-test` | envoie une notification de test (`notify_url`, `notify_email`) |
 | `test-hook <job> [success\|failure]` | lance l'alerte du job avec des valeurs de test |
@@ -559,7 +561,7 @@ Un hook en échec est noté dans le log, mais ne change pas le résultat du job.
 
 Chaque ligne installée se termine par `# vaultsync:job=NOM` (et `# vaultsync:web` pour la page web). vaultsync ne modifie que ces lignes. Avant chaque écriture, l'ancien crontab est copié dans `crontab-backups/` (dossier d'état). Un job sans `schedule` ou désactivé n'est pas installé.
 
-Après un redémarrage du serveur, il n'y a rien à faire : cron relance les jobs aux heures prévues, et les verrous laissés par un arrêt brutal sont repris automatiquement. Les passages prévus pendant que la machine était éteinte ne sont pas rattrapés.
+Après un redémarrage du serveur, il n'y a rien à faire : cron relance les jobs aux heures prévues, et les verrous laissés par un arrêt brutal sont repris automatiquement. Les passages manqués pendant que la machine était éteinte sont **rattrapés** 2 minutes après le démarrage (`catchup=yes`, par défaut ; ligne `@reboot … catchup # vaultsync:catchup`, ajoutée par `install`). Chaque job n'est relancé qu'une fois, même s'il a manqué plusieurs passages. Les planifications `cron …` (expression libre) ne sont pas rattrapées. Pour désactiver : décoche la case dans **Réglages**, ou `echo catchup=no | vaultsync global put`.
 
 ---
 
@@ -654,6 +656,7 @@ lib/vaultsync/
   deps.sh                   détection et installation des outils
   setup.sh                  assistant, clé SSH
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
+  catchup.sh                rattrapage au démarrage, lignes cron annexes
   summary.sh                résumé quotidien et sa ligne cron
   restore.sh                restauration (liste des points, téléchargement, extraction)
   edit.sh                   création et modification sans question (page web)
@@ -699,7 +702,7 @@ Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh`
 - La page web ne modifie ni les alertes, ni la connexion d'un job sans destination nommée : utilise `vaultsync setup <job>`.
 - Les sessions web sont perdues au redémarrage du serveur web.
 - smbclient ne permet pas l'incrémental : monte le partage (`smb_mount`) pour en profiter.
-- Les sauvegardes prévues pendant que la machine est éteinte ne sont pas rattrapées.
+- Les planifications `cron …` (expression libre) ne sont pas rattrapées après un arrêt de la machine.
 
 Le cahier des charges complet est dans [SPEC.md](SPEC.md).
 

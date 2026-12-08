@@ -424,7 +424,7 @@ run_job() {
 	log INFO "fin : statut=$_st code=$_rc duree=${_dur}s tentatives=${ATTEMPTS:-0}"
 
 	if [ "$DRY_RUN" -eq 0 ]; then
-		status_write "$1" "last_start=$_start_iso" "last_end=$(now_iso)" \
+		status_write "$1" "last_start=$_start_iso" "last_start_epoch=$_start" "last_end=$(now_iso)" \
 			"last_status=$_st" "last_rc=$_rc" "last_duration=$_dur" "last_log=$RUN_LOG" \
 			"last_attempts=${ATTEMPTS:-0}"
 		find "$LOG_DIR/jobs/$1" -type f -name '*.log' -mtime +"$G_log_retention_days" -exec rm -f {} \; 2>/dev/null

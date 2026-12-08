@@ -133,6 +133,7 @@ cmd_install() {
 	rm -f "$_cur" "$_new"
 	log INFO "crontab mis à jour (install :$_retained)"
 	printf 'crontab mis à jour\n'
+	cron_extras_refresh || warn "ligne de rattrapage non mise à jour"
 }
 
 cmd_uninstall() {
@@ -160,5 +161,8 @@ cmd_uninstall() {
 	rm -f "$_cur" "$_cur.new"
 	log INFO "crontab mis à jour (uninstall ${1:-tous})"
 	printf 'crontab mis à jour\n'
+	# plus aucun job planifié : la ligne de rattrapage part aussi
+	global_load 2>/dev/null && cron_extras_refresh 2>/dev/null
+	return 0
 }
 
