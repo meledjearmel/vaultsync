@@ -174,7 +174,10 @@ job_execute() {
 		log INFO "tentative $ATTEMPTS/$_max"
 		job_attempt
 		_arc=$?
-		[ "$_arc" -eq 0 ] && return 0
+		if [ "$_arc" -eq 0 ]; then
+			[ "$DRY_RUN" -eq 1 ] || usage_record "${D_name:--}"
+			return 0
+		fi
 		if [ "$TIMED_OUT" -eq 1 ]; then
 			log ERROR "job_timeout dépassé (${J_job_timeout}s) : transfert interrompu"
 			return "$E_TIMEOUT"

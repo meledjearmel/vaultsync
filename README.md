@@ -519,6 +519,7 @@ vaultsync [options] <commande> [arguments]
 | `check` | valide la configuration |
 | `restore list <job>` | points de restauration de chaque destination |
 | `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |
+| `usage [--porcelain] [job]` | espace occupé par chaque sauvegarde sur chaque destination, place libre, évolution sur 7 jours |
 | `catchup` | lance une fois chaque job installé dont l'horaire prévu est passé sans exécution |
 | `summary [--send]` | résumé de toutes les sauvegardes ; `--send` l'envoie par les notifications |
 | `notify-test` | envoie une notification de test (`notify_url`, `notify_email`) |
@@ -589,6 +590,7 @@ vaultsync web enable          # la relancer à chaque démarrage du serveur
 Elle permet de :
 - créer, modifier et supprimer une sauvegarde ou une destination (SSH, SMB, SFTP, FTPS), même sans configuration au départ ;
 - restaurer une sauvegarde dans un dossier neuf ;
+- voir l'espace occupé par chaque sauvegarde, la place libre et l'évolution sur 7 jours ;
 - régler les alertes (ntfy, webhook, e-mail) et les tester, changer les réglages généraux et ton mot de passe ;
 - voir les jobs, leur dernier résultat, leurs paramètres et leurs logs (filtres par niveau et par texte) ;
 - pour un job à plusieurs destinations, le dernier résultat de chacune ; la page « Destinations » liste les serveurs, leur empreinte, les jobs qui les utilisent, et permet de tester la connexion ;
@@ -669,6 +671,7 @@ lib/vaultsync/
   deps.sh                   détection et installation des outils
   setup.sh                  assistant, clé SSH
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
+  usage.sh                  espace occupé sur les destinations (mesure, historique)
   catchup.sh                rattrapage au démarrage, lignes cron annexes
   summary.sh                résumé quotidien et sa ligne cron
   restore.sh                restauration (liste des points, téléchargement, extraction)

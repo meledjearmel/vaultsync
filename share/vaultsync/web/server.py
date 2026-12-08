@@ -5,7 +5,7 @@ import hashlib, hmac, http.server, json, os, re, secrets, socket, ssl, subproces
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forms
-from ui import BADGES, PROTOCOLS, ago, badge, btn_class, card, esc, icon, link, log_name, pre, result_box, schedule_text, state
+from ui import BADGES, PROTOCOLS, ago, human_kb, badge, btn_class, card, esc, icon, link, log_name, pre, result_box, schedule_text, state
 
 SCRIPT = os.environ["VS_SCRIPT"]
 CONFIG = os.environ["VS_CONFIG"]
@@ -336,8 +336,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           % (esc(name), esc(f), esc(log_name(f))) for f in self.job_logs(name)[:50])
         summary = '<p class="summary">%s %s <span>%s</span></p>' % (badge(state(j)), ago(j["last_end"]), esc(schedule_text(j["schedule"])))
         self.page(name,
-                  '<div class="split"><div class="stack">%s%s%s</div><div class="stack">%s</div></div>'
-                  % (self.targets_table(j),
+                  '<div class="split"><div class="stack">%s%s%s%s</div><div class="stack">%s</div></div>'
+                  % (self.targets_table(j), self.usage_card(name),
                      card("Exécutions récentes", '<ul class="rows scroll">%s</ul>' % (loglist or '<li class="empty">Aucune exécution pour le moment.</li>')),
                      card("Paramètres", '<dl class="params">%s</dl>' % params if params else pre(err)),
                      card("Gestion", '<ul class="rows">%s</ul>' % manage, '<a class="link" href="/job/edit?name=%s">Modifier</a>' % esc(name))
@@ -385,6 +385,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.page("Restauration lancée", result_box(True, "La restauration tourne en arrière-plan. Son déroulement et le dossier final apparaissent dans « Exécutions récentes » (fichier .restore)."
                                                     ) + "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job"), sess)
 
+    def usage(self, job=None):
+        rc, out, _ = vs(["usage", "--porcelain"] + ([job] if job else []), timeout=60)
+        keys = ("job", "dest", "size", "free", "delta", "at")
+        return [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 5] if rc == 0 else []
+
+    def usage_card(self, name):
+        rows = self.usage(name)
+        if not rows:
+            return ""
+        def delta(d):
+            if d in ("", "-"):
+                return "première mesure"
+            return ("+" if int(d) >= 0 else "−") + human_kb(abs(int(d))) + " en 7 jours"
+        body = "".join('<li class="target"><div class="min-w-0"><p>%s</p><p class="sub">%s</p></div><div><p><strong>%s</strong></p><p class="sub">%s</p></div>'
+                       '<div class="job-last"><span class="sub">%s</span></div></li>' % (
+                           esc(r["dest"] if r["dest"] != "-" else "destination du job"), "libre : " + human_kb(r["free"]) if r["free"] != "-" else "",
+                           human_kb(r["size"]), esc(delta(r["delta"])), ago(time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(int(r["at"])))))
+                       for r in rows)
+        return card("Espace utilisé", '<ul class="rows">%s</ul>' % body)
+
     def targets_table(self, j):
         """Détail par destination d'un job à destinations multiples (vide sinon)."""
         if j["protocol"] != "multi":
@@ -406,15 +426,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 5] if rc == 0 else []
 
     def dests_page(self, sess):
-        cards = []
+        cards, used, free = [], {}, {}
+        for r in self.usage():
+            used[r["dest"]] = used.get(r["dest"], 0) + int(r["size"])
+            if r["free"] != "-":
+                free[r["dest"]] = r["free"]
         for d in self.dests():
             jl = ", ".join(link("/job?name=%s" % n, n) for n in d["jobs"].split(",") if NAME_RE.match(n))
             cards.append('<section class="card dest" id="%s"><div class="card-head"><div class="min-w-0"><h2>%s</h2><p class="sub">%s, %s</p></div><div class="flex flex-wrap gap-2">%s</div></div>'
                          '<dl class="params"><div><dt>Jobs</dt><dd>%s</dd></div><div><dt>Archives</dt><dd>%s</dd></div>'
+                         '<div><dt>Espace utilisé</dt><dd>%s</dd></div>'
                          '<div><dt>Empreinte</dt><dd><code>%s</code></dd></div></dl></section>' % (
                              esc(d["name"]), esc(d["name"]), esc(PROTOCOLS.get(d["protocol"], d["protocol"])), esc(d["server"]),
                              self.dest_button(sess, d["name"]) + '<a class="%s" href="/dest/edit?name=%s">Modifier</a>' % (btn_class(), esc(d["name"])), jl or "aucun",
-                             badge("oui", "chiffrées") if d["encrypt"] == "gpg" else "non chiffrées", esc(d["fingerprint"])))
+                             badge("oui", "chiffrées") if d["encrypt"] == "gpg" else "non chiffrées",
+                             (human_kb(used[d["name"]]) + (", libre : " + human_kb(free[d["name"]]) if d["name"] in free else "")) if d["name"] in used else "pas encore mesuré",
+                             esc(d["fingerprint"])))
         self.page("Destinations", '<div class="grid-cards">%s</div>' % "".join(cards) if cards else card("", '<p class="empty">Aucune destination pour le moment.</p>'),
                   sess, actions_html='<a class="%s" href="/dest/new">Nouvelle destination</a>' % btn_class("primary"))
 

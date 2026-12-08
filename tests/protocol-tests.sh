@@ -222,9 +222,20 @@ for P in sftp ftps smb mnt; do
 		code "$P : restaurer la dernière copie" 0 vs restore j - current "$TMP/r-$P-cur"
 		ok "$P : dernière copie identique" diff -r "$SRC" "$TMP/r-$P-cur"
 	fi
+	code "$P : espace utilisé" 0 vs usage --porcelain j
+	ok "$P : taille mesurée sur la destination" awk -F'\t' '$2 == "-" && $3 > 0 { f = 1 } END { exit !f }' "$TMP/out"
+	case $P in smb | mnt) ok "$P : place libre mesurée" awk -F'\t' '$4 ~ /^[0-9]+$/ { f = 1 } END { exit !f }' "$TMP/out" ;; esac
 	code "$P : dossier non vide refusé" 2 vs restore j - "$FP" "$TMP/r-$P-full"
 	ok "$P : source jamais touchée" test "$(cat "$SRC/a.txt")" = v1
 done
+NOW=$(date +%s)
+mkdir -p "$VAULTSYNC_STATE_DIR/usage"
+printf '%s nas 1000 -\n%s nas 2000 -\n%s nas 3048 500\n' "$((NOW - 9 * 86400))" "$((NOW - 8 * 86400))" "$NOW" >"$VAULTSYNC_STATE_DIR/usage/z"
+code 'usage : évolution sur 7 jours' 0 vs usage --porcelain z
+ok 'usage : +1048 Ko depuis la mesure d il y a 8 jours' grep -q "^z	nas	3048	500	1048	$NOW$" "$TMP/out"
+code 'usage : tableau lisible' 0 vs usage z
+ok 'usage : tailles lisibles' grep -q 'z  *nas  *3.0 Mo  *500 Ko  *+1.0 Mo' "$TMP/out"
+code 'usage : nom invalide refusé' 2 vs usage '../x'
 code 'restore : point avec .. refusé' 2 vs restore j - 'full/../../etc' "$TMP/r-x"
 code 'restore : point absent refusé' 2 vs restore j - full/20000101-000000 "$TMP/r-y"
 code 'restore : destination inconnue refusée' 2 vs restore j autre current "$TMP/r-z"

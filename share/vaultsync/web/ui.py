@@ -86,6 +86,19 @@ def log_name(f):
     return "%s/%s/%s à %s:%s:%s%s" % (d, mo, y, h, mi, s, " (%s)" % kind if kind else "")
 
 
+def human_kb(kb):
+    """Ko -> texte lisible ; '-' si inconnu."""
+    try:
+        k = float(kb)
+    except (TypeError, ValueError):
+        return "-"
+    for unit in ("Ko", "Mo", "Go"):
+        if abs(k) < 1024:
+            return ("%d %s" if unit == "Ko" else "%.1f %s") % (k, unit)
+        k /= 1024
+    return "%.1f To" % k
+
+
 def card(title, body_html, extra_html=""):
     head = '<div class="card-head"><h2>%s</h2>%s</div>' % (esc(title), extra_html) if title else ""
     return '<section class="card">%s%s</section>' % (head, body_html)

@@ -77,6 +77,8 @@ fi
 . "$LIB_DIR/summary.sh"
 # shellcheck source=lib/vaultsync/catchup.sh
 . "$LIB_DIR/catchup.sh"
+# shellcheck source=lib/vaultsync/usage.sh
+. "$LIB_DIR/usage.sh"
 
 usage() {
 	cat <<EOF
@@ -98,6 +100,8 @@ Commandes :
   restore list <job>    points de restauration (copies, archives) de chaque destination
   restore <job> <dest> <point> [dossier]
                         restaure dans un dossier neuf (rien n'est écrasé)
+  usage [--porcelain] [job]
+                        espace occupé sur chaque destination, évolution sur 7 jours
   catchup               lance les sauvegardes manquées (machine éteinte à l'heure prévue)
   summary [--send]      résumé de toutes les sauvegardes (--send : l'envoie)
   notify-test          envoie une notification de test (notify_url, notify_email)
@@ -171,6 +175,7 @@ main() {
 	restore) cmd_restore "$@" ;;
 	summary) cmd_summary "$@" ;;
 	catchup) cmd_catchup "$@" ;;
+	usage) cmd_usage "$@" ;;
 	web) cmd_web "$@" ;;
 	enable | disable)
 		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"

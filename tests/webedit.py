@@ -101,6 +101,9 @@ for _ in range(20):
     if ">réussi</span>" in body:
         break
 check("job créé depuis la page : sauvegarde réussie", ">réussi</span>" in body, body)
+check("espace utilisé sur la page du job", "Espace utilisé" in body and "libre :" in body, body)
+body = req("/dests")[1]
+check("espace utilisé sur la page Destinations", "<dt>Espace utilisé</dt><dd>" in body and "pas encore mesuré" in body and "Ko, libre" in body, body)
 st, body = req("/job/restore?name=docs")
 pt = re.search(r'name="point" value="([^"]+)"', body)
 check("page de restauration : archive proposée", st == 200 and pt and "partage|archives/docs-" in pt.group(1), body)
