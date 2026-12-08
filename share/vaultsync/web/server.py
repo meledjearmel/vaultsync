@@ -203,6 +203,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.dest_edit(sess, q.get("name", ""), saved="saved" in q)
         if url.path == "/settings":
             return self.settings(sess)
+        if url.path == "/job/restore":
+            return self.restore_page(sess, q.get("name", ""))
         self.page("Introuvable", "<p>Page inconnue.</p>", sess, 404)
 
     def login_page(self, msg="", code=200):
@@ -288,7 +290,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
                      card("Gestion", '<ul class="rows">%s</ul>' % manage, '<a class="link" href="/job/edit?name=%s">Modifier</a>' % esc(name))
                      + self.delete_box(sess, "/job/delete", name, "Supprimer ce job", "Le job et sa tâche cron seront supprimés. Les sauvegardes déjà envoyées sont conservées.")),
                   sess, subtitle_html=summary,
-                  actions_html=self.action_button(sess, name, "dry-run", "Simuler") + self.action_button(sess, name, "run", "Lancer maintenant", "primary"))
+                  actions_html='<a class="%s" href="/job/restore?name=%s">Restaurer</a>' % (btn_class(), esc(name))
+                  + self.action_button(sess, name, "dry-run", "Simuler") + self.action_button(sess, name, "run", "Lancer maintenant", "primary"))
+
+    # --- restauration : toujours dans un dossier neuf, rien n'est écrasé ---
+    def restore_page(self, sess, name, error=""):
+        if not self.find_job(name):
+            return self.page("Job inconnu", result_box(False, "Ce job n'existe pas."), sess, 404)
+        rc, out, err = vs(["restore", "list", name], timeout=180)
+        points = [l.split("\t", 1) for l in out.splitlines() if "\t" in l]
+        if rc != 0 or not points:
+            body = result_box(False, messages(err) or "Aucune sauvegarde trouvée sur les destinations de ce job.")
+            return self.page("Restaurer " + name, body + "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job"), sess, 400 if rc else 200)
+
+        def label(p):
+            if p == "current":
+                return "Dernière copie (incrémentale)"
+            m = re.search(r"(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)", p)
+            when = " du %s/%s/%s à %s:%s UTC" % (m.group(3), m.group(2), m.group(1), m.group(4), m.group(5)) if m else ""
+            return ("Archive%s%s" % (when, " (chiffrée)" if p.endswith(".gpg") else "")) if p.startswith("archives/") else "Copie complète" + when
+        rows = "".join('<label class="check"><input type="radio" name="point" value="%s|%s" required%s>%s <span class="sub">%s</span></label>'
+                       % (esc(d), esc(p), " checked" if i == 0 else "", esc(label(p)), esc("sur " + d if d != "-" else p))
+                       for i, (d, p) in enumerate(points))
+        body = (forms.field("Sauvegarde à restaurer", '<div class="stack">%s</div>' % rows) +
+                forms.field("Dossier de restauration", forms.text("dir", "", 'pattern="/.*" placeholder="vide : un dossier neuf dans le dossier d\'état"'),
+                            "Doit être neuf ou vide : rien n'est écrasé. Compare ensuite, puis recopie ce dont tu as besoin."))
+        self.page("Restaurer " + name, (result_box(False, error) if error else "") +
+                  forms.form("/job/restore", self.csrf_field(sess) + '<input type="hidden" name="name" value="%s">' % esc(name), body, "Restaurer", "/job?name=" + name), sess, 400 if error else 200)
+
+    def restore_start(self, sess, data):
+        name, (dest, _, point), target = data.get("name", ""), data.get("point", "").partition("|"), data.get("dir", "").strip()
+        if not self.find_job(name):
+            return self.page("Job inconnu", result_box(False, "Ce job n'existe pas."), sess, 404)
+        if not re.fullmatch(r"-|[A-Za-z0-9_-]{1,64}", dest) or not re.fullmatch(r"[A-Za-z0-9_./-]{1,200}", point) or ".." in point:
+            return self.restore_page(sess, name, "Choisis une sauvegarde dans la liste.")
+        if target and (not target.startswith("/") or any(c in target for c in "\n\r\0") or "/../" in target + "/"):
+            return self.restore_page(sess, name, "Le dossier doit être un chemin complet, par exemple /srv/restauration.")
+        self.log_message("restauration de %s (%s %s) par %r", name, dest, point, sess["user"])
+        subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG, "restore", name, dest, point] + ([target] if target else []),
+                         stdin=subprocess.DEVNULL, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.page("Restauration lancée", result_box(True, "La restauration tourne en arrière-plan. Son déroulement et le dossier final apparaissent dans « Exécutions récentes » (fichier .restore)."
+                                                    ) + "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job"), sess)
 
     def targets_table(self, j):
         """Détail par destination d'un job à destinations multiples (vide sinon)."""
@@ -567,7 +609,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_delete(sess, data, path.split("/")[1])
         handler = {"/job/save": self.job_save, "/dest/save": self.dest_save,
                    "/settings": self.settings_save, "/password": self.password_save,
-                   "/alerts": self.alerts_save, "/notify-test": self.notify_test}.get(path)
+                   "/alerts": self.alerts_save, "/job/restore": self.restore_start, "/notify-test": self.notify_test}.get(path)
         if handler:
             return handler(sess, data)
         self.send(404, "inconnu", "text/plain; charset=utf-8")

@@ -194,6 +194,43 @@ code 'smb monté : rétention' 0 vs run j
 check_retention "$BASE"
 unset VAULTSYNC_SKIP_MOUNTCHECK
 
+# ---------------------------------------------------------------- restauration
+for P in sftp ftps smb mnt; do
+	case $P in
+	sftp) rconf() { conf sftp rt/rs-sftp "$1" host=127.0.0.1 user=tester "ssh_key=$HOME/.ssh/id_ed25519"; } ;;
+	ftps) rconf() { conf ftps rt/rs-ftps "$1" host=127.0.0.1 user=tester "secrets_file=$SEC" tls_verify=no; } ;;
+	smb) rconf() { conf smb rt/rs-smb "$1" host=127.0.0.1 user=tester smb_share=backup "secrets_file=$SEC"; } ;;
+	mnt) rconf() { conf smb rs "$1" "smb_mount=$HOME/mnt"; }; export VAULTSYNC_SKIP_MOUNTCHECK=1 ;;
+	esac
+	reset_src
+	rconf full
+	code "$P : copie complète à restaurer" 0 vs run j
+	rconf archive
+	code "$P : archive à restaurer" 0 vs run j
+	[ "$P" = smb ] || { rconf incremental; code "$P : incrémental à restaurer" 0 vs run j; }
+	code "$P : restore list" 0 vs restore list j
+	cp "$TMP/out" "$TMP/points"
+	FP=$(grep -o 'full/[0-9-]*' "$TMP/out" | head -n 1)
+	AP=$(grep -o 'archives/[A-Za-z0-9_.-]*' "$TMP/out" | head -n 1)
+	ok "$P : points listés" test -n "$FP" -a -n "$AP"
+	code "$P : restaurer la copie complète" 0 vs restore j - "$FP" "$TMP/r-$P-full"
+	ok "$P : copie complète identique" diff -r "$SRC" "$TMP/r-$P-full"
+	code "$P : restaurer l'archive" 0 vs restore j - "$AP" "$TMP/r-$P-arch"
+	ok "$P : archive identique" diff -r "$SRC" "$TMP/r-$P-arch/$(basename "$SRC")"
+	if [ "$P" != smb ]; then
+		ok "$P : current listé" grep -q current "$TMP/points"
+		code "$P : restaurer la dernière copie" 0 vs restore j - current "$TMP/r-$P-cur"
+		ok "$P : dernière copie identique" diff -r "$SRC" "$TMP/r-$P-cur"
+	fi
+	code "$P : dossier non vide refusé" 2 vs restore j - "$FP" "$TMP/r-$P-full"
+	ok "$P : source jamais touchée" test "$(cat "$SRC/a.txt")" = v1
+done
+code 'restore : point avec .. refusé' 2 vs restore j - 'full/../../etc' "$TMP/r-x"
+code 'restore : point absent refusé' 2 vs restore j - full/20000101-000000 "$TMP/r-y"
+code 'restore : destination inconnue refusée' 2 vs restore j autre current "$TMP/r-z"
+code 'restore : dossier relatif refusé' 2 vs restore j - current relatif
+unset VAULTSYNC_SKIP_MOUNTCHECK
+
 # ---------------------------------------------------------------- deps
 rm -f "$VAULTSYNC_CONFIG"
 code 'deps --check : tout présent' 0 vs deps --check

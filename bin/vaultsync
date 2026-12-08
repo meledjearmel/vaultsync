@@ -71,6 +71,8 @@ fi
 . "$LIB_DIR/dest.sh"
 # shellcheck source=lib/vaultsync/edit.sh
 . "$LIB_DIR/edit.sh"
+# shellcheck source=lib/vaultsync/restore.sh
+. "$LIB_DIR/restore.sh"
 
 usage() {
 	cat <<EOF
@@ -89,7 +91,10 @@ Commandes :
   list [--porcelain]    liste les jobs (--porcelain : format machine)
   status [job]          liste les jobs ou détaille un job
   check                 valide la configuration
-  notify-test           envoie une notification de test (notify_url, notify_email)
+  restore list <job>    points de restauration (copies, archives) de chaque destination
+  restore <job> <dest> <point> [dossier]
+                        restaure dans un dossier neuf (rien n'est écrasé)
+  notify-test          envoie une notification de test (notify_url, notify_email)
   test-hook <job> [success|failure]
                         exécute le hook du job avec des variables de test
   deps [--check]        vérifie (et installe après confirmation) les dépendances
@@ -156,6 +161,7 @@ main() {
 	dest) cmd_dest "$@" ;;
 	job) cmd_job "$@" ;;
 	global) cmd_global "$@" ;;
+	restore) cmd_restore "$@" ;;
 	web) cmd_web "$@" ;;
 	enable | disable)
 		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"

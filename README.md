@@ -361,7 +361,17 @@ retry_backoff=yes       ; 5 min, puis 10, puis 20
 
 ## Restaurer une sauvegarde
 
-vaultsync n'a pas de commande de restauration : les sauvegardes sont des fichiers ordinaires, lisibles avec les outils standard. Voici l'organisation sur le serveur de destination :
+**Le plus simple** : sur la page d'un job, bouton **Restaurer**. Choisis la sauvegarde (dernière copie, copie complète ou archive, sur chaque destination), puis lance. En ligne de commande :
+
+```sh
+vaultsync restore list site-web                         # ce qui peut être restauré
+vaultsync restore site-web nas archives/site-web-20261129-023000.tar.gz /srv/restauration
+vaultsync restore site-web nas current                  # dossier choisi automatiquement
+```
+
+La restauration va **toujours dans un dossier neuf ou vide** : rien n'est écrasé, ni la source, ni un dossier existant. Sans dossier indiqué, c'est `restore/<job>-<date>` dans le dossier d'état (`/var/lib/vaultsync` pour root). L'archive est vérifiée (sha256), déchiffrée si besoin (la clé privée gpg doit être sur ce serveur), puis extraite. Le déroulement est dans le log `*.restore.log` du job. Compare ensuite, puis recopie toi-même ce dont tu as besoin. Pour un job sans destination nommée, la destination s'écrit `-`.
+
+Les sauvegardes sont aussi des fichiers ordinaires, lisibles avec les outils standard, même sans vaultsync. Voici l'organisation sur le serveur de destination :
 
 ```
 destination/
@@ -489,6 +499,8 @@ vaultsync [options] <commande> [arguments]
 | `show <job>` | paramètres du job, secrets masqués |
 | `enable` / `disable <job>` | active ou suspend un job |
 | `check` | valide la configuration |
+| `restore list <job>` | points de restauration de chaque destination |
+| `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |
 | `notify-test` | envoie une notification de test (`notify_url`, `notify_email`) |
 | `test-hook <job> [success\|failure]` | lance l'alerte du job avec des valeurs de test |
 | `deps [--check]` | vérifie les outils ; propose de les installer (`--check` : vérification seule) |
@@ -556,6 +568,7 @@ vaultsync web enable          # la relancer à chaque démarrage du serveur
 
 Elle permet de :
 - créer, modifier et supprimer une sauvegarde ou une destination (SSH, SMB, SFTP, FTPS), même sans configuration au départ ;
+- restaurer une sauvegarde dans un dossier neuf ;
 - régler les alertes (ntfy, webhook, e-mail) et les tester, changer les réglages généraux et ton mot de passe ;
 - voir les jobs, leur dernier résultat, leurs paramètres et leurs logs (filtres par niveau et par texte) ;
 - pour un job à plusieurs destinations, le dernier résultat de chacune ; la page « Destinations » liste les serveurs, leur empreinte, les jobs qui les utilisent, et permet de tester la connexion ;
@@ -636,6 +649,7 @@ lib/vaultsync/
   deps.sh                   détection et installation des outils
   setup.sh                  assistant, clé SSH
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
+  restore.sh                restauration (liste des points, téléchargement, extraction)
   edit.sh                   création et modification sans question (page web)
   web.sh                    page web : démarrage, comptes, page statique, boot
 share/vaultsync/web/
@@ -667,7 +681,7 @@ sh tests/lint.sh                         # shellcheck
 | `transfer-tests` | rsync, modes, rétention, dry-run, GPG |
 | `cron-tests` | installation et retrait cron, confirmation |
 | `retry-tests` | reprises, délai maximal, hooks, pré-contrôles |
-| `protocol-tests` | SFTP, FTP, FTPS, SMB, dépendances |
+| `protocol-tests` | SFTP, FTP, FTPS, SMB, restauration, dépendances |
 | `setup-tests` | assistant, clé SSH |
 | `web-tests` | comptes, serveur, scénario HTTP complet, création et modification en HTTPS, démarrage au boot, page statique |
 | `dest-tests` | destinations : validation, plusieurs destinations, secrets, clé d'hôte (vrai sshd), assistant |

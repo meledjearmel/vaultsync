@@ -101,6 +101,24 @@ for _ in range(20):
     if ">réussi</span>" in body:
         break
 check("job créé depuis la page : sauvegarde réussie", ">réussi</span>" in body, body)
+st, body = req("/job/restore?name=docs")
+pt = re.search(r'name="point" value="([^"]+)"', body)
+check("page de restauration : archive proposée", st == 200 and pt and "partage|archives/docs-" in pt.group(1), body)
+st, body = req("/job/restore", {"name": "docs", "point": "partage|../../etc", "dir": ""})
+check("point invalide refusé", st == 400, body)
+st, body = req("/job/restore", {"name": "docs", "point": pt.group(1) if pt else "", "dir": "relatif"})
+check("dossier relatif refusé", st == 400, body)
+import os
+target = "/tmp/vs-restaure-web-%d" % os.getpid()
+st, body = req("/job/restore", {"name": "docs", "point": pt.group(1) if pt else "", "dir": target})
+check("restauration lancée", st == 200 and "arrière-plan" in body, body)
+inner = os.path.join(target, os.path.basename(SRC.rstrip("/")))
+for _ in range(30):
+    time.sleep(1)
+    if os.path.isdir(inner) and sorted(os.listdir(inner)) == sorted(os.listdir(SRC)):
+        break
+check("fichiers restaurés depuis la page", os.path.isdir(inner) and sorted(os.listdir(inner)) == sorted(os.listdir(SRC)))
+check("restauration visible dans les exécutions", "(restore)" in req("/job?name=docs")[1])
 st, body = req("/dest/delete", {"name": "partage"})
 check("destination utilisée conservée", st == 400 and "[dest:partage]" in conf(), body)
 st, body = req("/job/delete", {"name": "docs"})
