@@ -130,12 +130,18 @@ check("création sans CSRF refusée", req("/job/save", job)[0] == 403 and "[docs
 csrf = good
 
 # --- réglages et mot de passe ---
-st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10"})
+st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10", "bwlimit": "0"})
 check("réglages enregistrés", st == 200 and "max_parallel=2" in conf() and "web_port=" in conf(), body)
 check("case décochée : rattrapage désactivé", "catchup=no" in conf())
-st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10", "catchup": "yes"})
+st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10", "bwlimit": "0", "catchup": "yes"})
 check("case cochée : rattrapage activé", st == 200 and "catchup=yes" in conf() and 'name="catchup" value="yes" checked' in body, body)
-check("réglage invalide refusé", req("/settings", {"max_parallel": "x", "queue_timeout": "60", "log_retention_days": "10"})[0] == 400)
+st, body = req("/settings", {"max_parallel": "1", "queue_timeout": "60", "log_retention_days": "10", "bwlimit": "5000",
+                              "quiet_from": "08:00", "quiet_to": "18:00", "catchup": "yes"})
+check("débit et heures calmes enregistrés", st == 200 and "bwlimit=5000" in conf() and "quiet_hours=08:00-18:00" in conf()
+      and 'name="quiet_to" value="18:00"' in body, body)
+st, body = req("/settings", {"max_parallel": "1", "queue_timeout": "60", "log_retention_days": "10", "bwlimit": "0", "catchup": "yes"})
+check("heures calmes retirées", st == 200 and "quiet_hours=\n" in conf() + "\n" or "quiet_hours=08" not in conf(), body)
+check("réglage invalide refusé", req("/settings", {"max_parallel": "x", "queue_timeout": "60", "log_retention_days": "10", "bwlimit": "0"})[0] == 400)
 st, body = req("/alerts", {"notify_url": "https://ntfy.sh/a;touch /tmp/pirate", "notify_email": "", "notify_on": "failure"})
 check("alerte avec commande refusée", st == 400 and "pirate" not in conf(), body)
 st, body = req("/alerts", {"notify_url": "https://ntfy.sh/mon-sujet", "notify_email": "admin@example.com", "notify_on": "always"})

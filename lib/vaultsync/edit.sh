@@ -8,7 +8,7 @@
 
 EDIT_JOB_KEYS='destinations source mode schedule retention_days delete exclude gpg gpg_recipient retries retry_delay retry_backoff job_timeout min_free_mb'
 EDIT_DEST_KEYS='protocol host user port smb_share tls_verify host_key encrypt gpg_recipient password domain'
-EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on summary_time catchup'
+EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours'
 
 edit_read() { # clés_autorisées -> variables E_cle ; E_KEYS = clés reçues
 	E_KEYS=''
@@ -168,7 +168,7 @@ cmd_global() {
 			[ -f "$CONFIG_FILE" ] && config_dump global | awk -F= -v k="$E_KEYS " 'index(k, " " $1 " ") == 0'
 			for _ek in $E_KEYS; do eval "printf '%s=%s\\n' $_ek \"\$E_$_ek\""; done
 		} >"$_blk"
-		config_put_section global "$_blk" 'global_load && global_validate' ||
+		config_put_section global "$_blk" global_put_check ||
 			{ rm -f "$_blk"; die "$E_CONFIG" "réglages refusés : configuration inchangée"; }
 		rm -f "$_blk"
 		log INFO "réglages enregistrés"
@@ -177,4 +177,15 @@ cmd_global() {
 		;;
 	*) die "$E_USAGE" "usage : $PROG global show|put" ;;
 	esac
+}
+
+# Réglages généraux valides, et sans effet de bord sur les jobs (ex. heures
+# calmes qui couvriraient l'horaire d'un job)
+global_put_check() {
+	global_load && global_validate || return 1
+	for _gj in $(config_jobs); do
+		job_load "$_gj"
+		job_validate || return 1
+	done
+	return 0
 }

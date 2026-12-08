@@ -147,7 +147,8 @@ main() {
 	_cmd=$1; shift
 	case $_cmd in
 	run | dry-run)
-		[ $# -eq 1 ] || die "$E_USAGE" "usage : $PROG $_cmd <job>"
+		if [ "$_cmd" = run ] && [ "${1:-}" = --auto ]; then AUTO_RUN=1; shift; fi
+		[ $# -eq 1 ] || die "$E_USAGE" "usage : $PROG $_cmd [--auto] <job>"
 		valid_name "$1" || die "$E_USAGE" "nom de job invalide : $1"
 		if [ "$_cmd" = run ]; then run_job "$1" 0; else run_job "$1" 1; fi
 		;;

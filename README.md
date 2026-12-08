@@ -348,6 +348,17 @@ password=…
 
 ### Limiter la durée et la charge
 
+Pour ne pas ralentir le réseau pendant la journée (aussi dans **Réglages** de la page web) :
+
+```ini
+[global]
+bwlimit=5000            ; environ 5 Mo/s par transfert (rsync et lftp ; smbclient ne sait pas limiter)
+quiet_hours=08:00-18:00 ; aucun lancement automatique (cron, rattrapage, réessai) dans cette plage
+```
+
+Pendant les heures calmes, un lancement automatique est reporté au prochain horaire, et un réessai qui tomberait dans la plage n'est pas fait. Une sauvegarde déjà en cours continue jusqu'au bout. « Lancer maintenant » et `vaultsync run` ne sont pas concernés. Un job planifié pendant les heures calmes est refusé par `vaultsync check`. Les lignes cron lancent `run --auto` : après une mise à jour, relance `vaultsync install` pour qu'elles en profitent.
+
+
 ```ini
 [global]
 max_parallel=2          ; au plus 2 jobs en même temps, les autres attendent
@@ -428,6 +439,8 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `notify_email` | | e-mail prévenu à chaque alerte |
 | `notify_on` | `failure` | `failure` ou `always` |
 | `summary_time` | | heure du résumé quotidien (`HH:MM`) |
+| `bwlimit` | `0` | débit maximal de chaque transfert, en Ko/s (0 : illimité ; sans effet avec smbclient) |
+| `quiet_hours` | | plage `HH:MM-HH:MM` pendant laquelle aucune sauvegarde automatique ne démarre (ex. `08:00-18:00`, ou `22:00-06:00`) |
 | `catchup` | `yes` | au démarrage, lance les sauvegardes manquées pendant que la machine était éteinte |
 
 ### Clés d'un job

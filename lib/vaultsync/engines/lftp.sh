@@ -10,6 +10,7 @@ lq() { # protège une valeur pour un script lftp
 lftp_header() {
 	printf 'set cmd:fail-exit yes\nset net:max-retries 1\nset net:timeout %s\n' "${VAULTSYNC_NET_TIMEOUT:-20}"
 	printf 'set net:reconnect-interval-base 5\nset xfer:clobber on\n'
+	[ "${G_bwlimit:-0}" -gt 0 ] && printf 'set net:limit-rate %s\n' "$((G_bwlimit * 1024))"
 	case $J_protocol in
 	sftp)
 		_cp="ssh -a -x -o ConnectTimeout=${VAULTSYNC_NET_TIMEOUT:-20}"

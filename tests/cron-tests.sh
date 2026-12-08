@@ -83,7 +83,7 @@ ok 'crontab inchangé après refus' test "$(crontab -l | grep -c vaultsync)" -eq
 ok 'dry-run exécuté avant install' grep -q 'dry-run de web' "$TMP/out"
 
 code 'install web -y' 0 vs -y install web
-ok 'ligne web présente' sh -c 'crontab -l | grep -q "^30 2 \* \* \* .* run web >/dev/null # vaultsync:job=web$"'
+ok 'ligne web présente' sh -c 'crontab -l | grep -q "^30 2 \* \* \* .* run --auto web >/dev/null # vaultsync:job=web$"'
 ok 'lignes existantes conservées' sh -c 'crontab -l | grep -q "^5 4 \* \* \* /usr/bin/true # autre outil$"'
 ok 'MAILTO conservé' sh -c 'crontab -l | grep -qx "MAILTO=\"\""'
 ok 'sauvegarde du crontab' test -n "$(ls "$VAULTSYNC_STATE_DIR/crontab-backups")"
@@ -167,6 +167,37 @@ code 'catchup=yes' 0 sh -c 'echo catchup=yes | "$1" "$2" global put' _ "$SHELL_U
 ok 'ligne de rattrapage remise' sh -c 'crontab -l | grep -q vaultsync:catchup'
 code 'uninstall de tous les jobs' 0 vs -y uninstall
 ok 'rattrapage retiré avec le dernier job' sh -c '! crontab -l 2>/dev/null | grep -q vaultsync'
+
+# --- heures calmes et débit ---
+sed -i "s|^source=.*|source=$TMP/src|" "$VAULTSYNC_CONFIG"
+code 'install (lignes --auto)' 0 vs -y install
+ok 'cron lance run --auto' sh -c 'crontab -l | grep -q " run --auto web >/dev/null # vaultsync:job=web$"'
+hm() { date -d "@$(($(date +%s) + $1 * 60))" '+%H:%M'; }
+Q="$(hm -1)-$(hm 3)"
+code 'heures calmes enregistrées' 0 sh -c 'echo "quiet_hours=$3" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT" "$Q"
+code 'run web (référence)' 0 vs run web
+E1=$(sed -n 's/^last_start_epoch=//p' "$VAULTSYNC_STATE_DIR/status/web")
+sleep 1
+code 'lancement automatique pendant les heures calmes' 0 vs run --auto web
+ok 'reporté, pas exécuté' test "$(sed -n 's/^last_start_epoch=//p' "$VAULTSYNC_STATE_DIR/status/web")" = "$E1"
+ok 'report journalisé' grep -q 'heures calmes' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+code 'lancement manuel autorisé' 0 vs run web
+ok 'exécuté' test "$(sed -n 's/^last_start_epoch=//p' "$VAULTSYNC_STATE_DIR/status/web")" != "$E1"
+code 'heures calmes sur l horaire d un job refusées' 3 sh -c 'echo quiet_hours=02:00-03:00 | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+ok 'job en cause nommé' grep -q 'schedule à 02:30 : pendant les heures calmes' "$TMP/out"
+ok 'configuration inchangée' grep -qx "quiet_hours=$Q" "$VAULTSYNC_CONFIG"
+code 'plage invalide refusée' 3 sh -c 'echo quiet_hours=8-18 | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+code 'plage passant minuit acceptée' 0 sh -c 'echo quiet_hours=22:00-01:00 | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+code 'heures calmes retirées' 0 sh -c 'echo quiet_hours= | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+printf '#!/bin/sh\nprintf "%%s\n" "$*" >>"%s"\nexec rsync "$@"\n' "$TMP/rsync-args" >"$TMP/rsync-spy"
+chmod +x "$TMP/rsync-spy"
+code 'bwlimit enregistré' 0 sh -c 'echo bwlimit=300 | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+code 'run avec débit limité' 0 env VAULTSYNC_RSYNC="$TMP/rsync-spy" "$SHELL_UNDER_TEST" "$SCRIPT" run web
+ok 'rsync reçoit --bwlimit=300' grep -q -- '--bwlimit=300' "$TMP/rsync-args"
+ok 'limite journalisée' grep -q 'débit limité à 300 Ko/s' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+code 'bwlimit invalide refusé' 3 sh -c 'echo bwlimit=vite | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+code 'bwlimit=0' 0 sh -c 'echo bwlimit=0 | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+vs -y uninstall >/dev/null 2>&1
 
 printf '%s (cron) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

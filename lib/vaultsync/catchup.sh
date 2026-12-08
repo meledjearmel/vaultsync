@@ -112,7 +112,7 @@ cmd_catchup() {
 		[ "$_last" -lt "$_prev" ] || continue
 		log INFO "rattrapage : $_j n'a pas tourné à l'horaire prévu ($(date -d "@$_prev" '+%Y-%m-%d %H:%M')) : lancement"
 		printf 'rattrapage : %s\n' "$_j"
-		"${VAULTSYNC_SHELL:-/bin/sh}" "$(self_path)" -q -c "$(abs_path "$CONFIG_FILE")" run "$_j" </dev/null
+		"${VAULTSYNC_SHELL:-/bin/sh}" "$(self_path)" -q -c "$(abs_path "$CONFIG_FILE")" run --auto "$_j" </dev/null
 		_n=$((_n + 1))
 	done
 	[ "$_n" -gt 0 ] || printf 'rien à rattraper\n'

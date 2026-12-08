@@ -521,9 +521,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def settings(self, sess, error="", ok=""):
         v = self.show_values(["global", "show"]) or {}
         num = 'type="number" min="%d" required'
+        qh = (v.get("quiet_hours", "").split("-") + ["", ""])[:2] if v.get("quiet_hours") else ["", ""]
         general = (forms.field("Sauvegardes simultanées", forms.text("max_parallel", v.get("max_parallel", "1"), num % 1)) +
                    forms.field("Attente maximale d'une place (s)", forms.text("queue_timeout", v.get("queue_timeout", "7200"), num % 0)) +
                    forms.field("Conserver les logs (jours)", forms.text("log_retention_days", v.get("log_retention_days", "30"), num % 1)) +
+                   forms.field("Débit maximal (Ko/s)", forms.text("bwlimit", v.get("bwlimit", "0"), num % 0),
+                               "0 : illimité. Ex. 5000 pour environ 5 Mo/s. Sans effet avec un partage SMB non monté") +
+                   '<div class="fields">%s%s</div><small class="sub">Aucune sauvegarde automatique ne démarre dans cette plage (ex. 08:00 à 18:00) ; '
+                   'vide : aucune. « Lancer maintenant » reste possible.</small>' % (
+                       forms.field("Heures calmes : de", forms.text("quiet_from", qh[0], 'type="time"')),
+                       forms.field("à", forms.text("quiet_to", qh[1], 'type="time"'))) +
                    forms.check("catchup", "Rattraper au démarrage les sauvegardes manquées (serveur éteint à l'heure prévue)", v.get("catchup", "yes") == "yes"))
         alerts = (forms.field("Notification (ntfy ou webhook)", forms.text("notify_url", v.get("notify_url", ""), 'type="url" placeholder="https://ntfy.sh/mon-sujet-secret"'),
                               "Reçoit un message à chaque alerte ; vide : aucune") +
@@ -559,7 +566,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.settings(sess, messages(err) if rc else "", "Notification de test envoyée : vérifie qu'elle est bien arrivée.")
 
     def settings_save(self, sess, data):
-        rc, _, err = vs(["global", "put"], 60, dict({k: data.get(k, "") for k in ("max_parallel", "queue_timeout", "log_retention_days")}, catchup=forms.yes(data, "catchup")))
+        rc, _, err = vs(["global", "put"], 60, dict({k: data.get(k, "") for k in ("max_parallel", "queue_timeout", "log_retention_days", "bwlimit")}, catchup=forms.yes(data, "catchup"),
+                 quiet_hours="%s-%s" % (data["quiet_from"], data["quiet_to"]) if data.get("quiet_from") and data.get("quiet_to") else ""))
         self.settings(sess, messages(err) if rc else "", "Réglages enregistrés.")
 
     def password_save(self, sess, data):

@@ -72,6 +72,27 @@ hhmm_ok() {
 	[ "${1%%:*}" -le 23 ] && [ "${1#*:}" -le 59 ]
 }
 
+hm_min() { # HH:MM -> minutes depuis minuit
+	printf '%s' "$(($(strip0 "${1%%:*}") * 60 + $(strip0 "${1#*:}")))"
+}
+
+quiet_ok() { # HH:MM-HH:MM, début et fin différents
+	case $1 in *-*) ;; *) return 1 ;; esac
+	hhmm_ok "${1%-*}" && hhmm_ok "${1#*-}" && [ "$(hm_min "${1%-*}")" -ne "$(hm_min "${1#*-}")" ]
+}
+
+# in_quiet PLAGE [HH:MM] : 0 si l'heure (maintenant par défaut) est dans la
+# plage ; une plage peut passer minuit (22:00-06:00)
+in_quiet() {
+	_qs=$(hm_min "${1%-*}") _qe=$(hm_min "${1#*-}")
+	_qt=$(hm_min "${2:-$(date '+%H:%M')}")
+	if [ "$_qs" -lt "$_qe" ]; then
+		[ "$_qt" -ge "$_qs" ] && [ "$_qt" -lt "$_qe" ]
+	else
+		[ "$_qt" -ge "$_qs" ] || [ "$_qt" -lt "$_qe" ]
+	fi
+}
+
 # schedule (SPEC §7) -> expression cron 5 champs
 #   hourly [MM] | daily HH:MM | weekly JOUR HH:MM | monthly JJ HH:MM | cron F F F F F
 schedule_to_cron() {

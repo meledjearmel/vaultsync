@@ -44,7 +44,7 @@ cron_line() {
 		eval "_evv=\${$_ev:-}"
 		[ -n "$_evv" ] && _env="$_env$_ev=$(squote "$_evv") "
 	done
-	_cl="$_expr ${_env}/bin/sh $(squote "$SELF") -q -c $(squote "$CONFIG_ABS") run $J_name >/dev/null # $MARKER_PREFIX$J_name"
+	_cl="$_expr ${_env}/bin/sh $(squote "$SELF") -q -c $(squote "$CONFIG_ABS") run --auto $J_name >/dev/null # $MARKER_PREFIX$J_name"
 	case $_cl in
 	*%*) warn "le caractère % est interdit dans les chemins (cron l'interprète)"; return 1 ;;
 	esac

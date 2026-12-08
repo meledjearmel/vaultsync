@@ -96,6 +96,8 @@ global_defaults() {
 	G_notify_on=failure
 	G_summary_time=''
 	G_catchup=yes
+	G_bwlimit=0
+	G_quiet_hours=''
 }
 
 global_load() {
@@ -117,6 +119,8 @@ global_load() {
 		notify_on) G_notify_on=$_v ;;
 		summary_time) G_summary_time=$_v ;;
 		catchup) G_catchup=$_v ;;
+		bwlimit) G_bwlimit=$_v ;;
+		quiet_hours) G_quiet_hours=$_v ;;
 		esac
 	done <<EOF
 $(config_dump global)
@@ -195,6 +199,10 @@ job_validate() { # suppose job_load déjà fait
 	fi
 	if [ -n "$J_schedule" ]; then
 		schedule_to_cron "$J_schedule" >/dev/null || verr "schedule invalide : $J_schedule"
+		_sh=$(printf '%s\n' "$J_schedule" | awk '$1 ~ /^(daily|weekly|monthly)$/ { print $NF }')
+		if [ -n "$_sh" ] && [ -n "$G_quiet_hours" ] && quiet_ok "$G_quiet_hours" && hhmm_ok "$_sh" && in_quiet "$G_quiet_hours" "$_sh"; then
+			verr "schedule à $_sh : pendant les heures calmes ($G_quiet_hours), le job ne partirait jamais"
+		fi
 	fi
 	is_uint "$J_retention_days" || verr "retention_days doit être un entier"
 	is_bool "$J_delete" || verr "delete doit valoir yes ou no"
@@ -238,6 +246,10 @@ global_validate() {
 		warn "config [global]: summary_time doit être une heure HH:MM (ex. 08:00)"; _ge=1
 	fi
 	case $G_catchup in yes | no) ;; *) warn "config [global]: catchup doit valoir yes ou no"; _ge=1 ;; esac
+	is_uint "$G_bwlimit" || { warn "config [global]: bwlimit doit être un entier (Ko/s, 0 = illimité)"; _ge=1; }
+	if [ -n "$G_quiet_hours" ] && ! quiet_ok "$G_quiet_hours"; then
+		warn "config [global]: quiet_hours attendu sous la forme HH:MM-HH:MM (ex. 08:00-18:00)"; _ge=1
+	fi
 	return "$_ge"
 }
 

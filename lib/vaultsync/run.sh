@@ -143,6 +143,13 @@ job_execute() {
 
 	backend_setup
 	precheck_local || return
+	if [ "$G_bwlimit" -gt 0 ]; then
+		if [ "$ENGINE" = smb ]; then
+			log WARN "bwlimit ignoré : smbclient ne sait pas limiter le débit (montez le partage avec smb_mount)"
+		else
+			log INFO "débit limité à $G_bwlimit Ko/s"
+		fi
+	fi
 
 	WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync.XXXXXX") || { log ERROR "mktemp impossible"; return "$E_GENERIC"; }
 	if [ -n "$J_secrets_file" ]; then
@@ -183,6 +190,11 @@ job_execute() {
 		if [ "$_deadline" -gt 0 ] && [ $(($(now_epoch) + _delay)) -ge "$_deadline" ]; then
 			log ERROR "pas de réessai : le délai de ${_delay}s dépasserait job_timeout"
 			return "$E_TIMEOUT"
+		fi
+		if [ "$AUTO_RUN" -eq 1 ] && [ -n "$G_quiet_hours" ] && date_ok &&
+			in_quiet "$G_quiet_hours" "$(date -d "@$(($(now_epoch) + _delay))" '+%H:%M')"; then
+			log ERROR "pas de réessai : il tomberait pendant les heures calmes ($G_quiet_hours)"
+			return "$_arc"
 		fi
 		log WARN "échec transitoire (code $_arc) : nouvel essai dans ${_delay}s"
 		sleep "$_delay"
@@ -394,6 +406,10 @@ run_job() {
 		exit "$E_LOCKED"
 	fi
 	LOCK_JOB=$LOCK_DIR/job.$1
+	if [ "$AUTO_RUN" -eq 1 ] && [ -n "$G_quiet_hours" ] && in_quiet "$G_quiet_hours"; then
+		log INFO "heures calmes ($G_quiet_hours) : lancement automatique reporté au prochain horaire"
+		exit "$E_OK"
+	fi
 
 	mkdir -p "$LOG_DIR/jobs/$1"
 	_suffix=''

@@ -21,6 +21,7 @@ remote_sh() {
 
 # rsync_run ARGS... : sortie et stats dans le log du run
 rsync_run() {
+	[ "${G_bwlimit:-0}" -gt 0 ] && set -- "--bwlimit=$G_bwlimit" "$@"
 	if [ "$LOCAL_DEST" -eq 1 ]; then
 		"$RSYNC" "$@" >"$WORK_DIR/out" 2>"$WORK_DIR/err"
 	else

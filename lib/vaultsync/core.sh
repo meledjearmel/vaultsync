@@ -28,7 +28,7 @@ retention_days delete exclude gpg gpg_recipient ssh_key secrets_file
 on_success on_failure retries retry_delay retry_backoff job_timeout min_free_mb
 smb_share smb_mount tls_verify destinations'
 GLOBAL_KEYS='max_parallel queue_timeout log_max_kb log_keep log_retention_days
-web_bind web_port notify_url notify_email notify_on summary_time catchup'
+web_bind web_port notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours'
 
 VERBOSE=0
 QUIET=0
@@ -39,6 +39,7 @@ LOCK_JOB=''
 LOCK_SLOT=''
 WORK_DIR=''
 DRY_RUN=0
+AUTO_RUN=0        # 1 : lancement automatique (cron, rattrapage) : heures calmes respectées
 
 # --- Utilitaires ------------------------------------------------------------
 die() { # code message...
