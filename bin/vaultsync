@@ -79,6 +79,8 @@ fi
 . "$LIB_DIR/catchup.sh"
 # shellcheck source=lib/vaultsync/usage.sh
 . "$LIB_DIR/usage.sh"
+# shellcheck source=lib/vaultsync/db.sh
+. "$LIB_DIR/db.sh"
 
 usage() {
 	cat <<EOF

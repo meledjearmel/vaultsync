@@ -136,6 +136,7 @@ job_load() {
 	J_ssh_key=''; J_secrets_file=''; J_on_success=''; J_on_failure=''
 	J_retries=3; J_retry_delay=300; J_retry_backoff=no; J_job_timeout=0; J_min_free_mb=100
 	J_smb_share=""; J_smb_mount=""; J_tls_verify=yes; J_destinations=''
+	J_db_type=''; J_db_names=''; J_db_host=''; J_db_port=''; J_db_user=''; J_db_secrets_file=''
 	D_name=''; D_host_key=''; D_allow_insecure=no; D_encrypt=no; D_gpg_recipient=''
 	config_jobs | grep -qx -- "$1" || return 1
 	while IFS= read -r _l; do
@@ -169,6 +170,12 @@ job_load() {
 		smb_mount) J_smb_mount=$_v ;;
 		tls_verify) J_tls_verify=$_v ;;
 		destinations) J_destinations=$_v ;;
+		db_type) J_db_type=$_v ;;
+		db_names) J_db_names=$_v ;;
+		db_host) J_db_host=$_v ;;
+		db_port) J_db_port=$_v ;;
+		db_user) J_db_user=$_v ;;
+		db_secrets_file) J_db_secrets_file=$_v ;;
 		esac
 	done <<EOF
 $(config_dump "$1")
@@ -215,6 +222,7 @@ job_validate() { # suppose job_load déjà fait
 	is_bool "$J_retry_backoff" || verr "retry_backoff doit valoir yes ou no"
 	is_uint "$J_job_timeout" || verr "job_timeout doit être un entier (secondes, 0 = illimité)"
 	is_uint "$J_min_free_mb" || verr "min_free_mb doit être un entier (Mo, 0 = pas de contrôle)"
+	db_validate
 	CUR_JOB=''
 	[ "$VALID_ERRS" -eq 0 ]
 }

@@ -6,7 +6,7 @@
 # les clés absentes gardent leur valeur. Ne sont jamais modifiables par ici :
 # les hooks (commandes exécutées), les chemins de clés SSH et les montages.
 
-EDIT_JOB_KEYS='destinations source mode schedule retention_days delete exclude gpg gpg_recipient retries retry_delay retry_backoff job_timeout min_free_mb'
+EDIT_JOB_KEYS='destinations source mode schedule retention_days delete exclude gpg gpg_recipient retries retry_delay retry_backoff job_timeout min_free_mb db_type db_names db_host db_port db_user db_password'
 EDIT_DEST_KEYS='protocol host user port smb_share tls_verify host_key encrypt gpg_recipient password domain'
 EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours'
 
@@ -61,14 +61,29 @@ cmd_job() {
 		else
 			[ "$_create" -eq 1 ] || die "$E_NOJOB" "job inconnu : $1"
 		fi
+		E_db_password=''
 		edit_read "$EDIT_JOB_KEYS"
-		for _ek in $E_KEYS; do eval "J_$_ek=\$E_$_ek"; done
+		for _ek in $E_KEYS; do
+			[ "$_ek" = db_password ] || eval "J_$_ek=\$E_$_ek"
+		done
+		_dsf=''
+		if [ -z "$J_db_type" ] || [ -z "$J_db_user" ]; then
+			J_db_secrets_file=''
+		elif [ -n "$E_db_password" ]; then
+			_dsf=$(secrets_default "db-$1")
+			J_db_secrets_file=$_dsf
+		fi
 		if [ -z "$J_destinations$J_protocol" ]; then
 			die "$E_CONFIG" "choisissez au moins une destination"
 		fi
 		_blk=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
 		job_block >"$_blk"
 		config_put_job "$_blk" || { rm -f "$_blk"; die "$E_CONFIG" "job refusé : configuration inchangée"; }
+		if [ -n "$_dsf" ]; then
+			mkdir -p "$(dirname -- "$_dsf")"
+			(umask 077 && printf 'password=%s\n' "$E_db_password" >"$_dsf")
+			chmod 600 "$_dsf"
+		fi
 		rm -f "$_blk"
 		cron_refresh "$1" || warn "ligne cron non mise à jour : relancez '$PROG install $1'"
 		log INFO "job $1 enregistré"

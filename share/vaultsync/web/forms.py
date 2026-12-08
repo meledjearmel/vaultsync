@@ -121,13 +121,34 @@ def job_form(hidden, name, v, dests, new, own):
         check("retry_backoff", "Doubler le délai à chaque réessai", v["retry_backoff"] in ("yes", "true", "on", "1")),
         check("gpg", "Chiffrer les archives (gpg)", v["gpg"] in ("yes", "true", "on", "1")),
         field("Destinataire gpg", text("gpg_recipient", v.get("gpg_recipient", "")))))
+    body += db_fields(v)
     body += '<p class="sub">Les alertes exécutent des commandes : elles se règlent sur le serveur, avec vaultsync setup.</p>'
     return form("/job/save", hidden + ('<input type="hidden" name="new" value="1">' if new else ""), body, "Enregistrer",
                 "/" if new else "/job?name=" + name)
 
 
+DB_TYPES = (("", "Aucune : sauvegarder un dossier"), ("mysql", "MariaDB / MySQL"), ("postgres", "PostgreSQL"))
+
+
+def db_fields(v):
+    has = bool(v.get("db_type"))
+    return ('<details%s><summary>Base de données</summary><div class="stack pt-4">'
+            '<p class="sub">Les bases sont exportées dans le « Dossier à sauvegarder » juste avant chaque sauvegarde '
+            '(choisissez un dossier réservé à ces exports, par exemple /var/backups/bases). '
+            'Sans utilisateur : connexion locale en administrateur.</p>%s%s<div class="fields">%s%s</div><div class="fields">%s%s</div></div></details>') % (
+        " open" if has else "",
+        field("Type", select("db_type", DB_TYPES, v.get("db_type", ""))),
+        field("Bases", text("db_names", v.get("db_names", ""), 'placeholder="all"'), "Noms séparés par des virgules ; vide : toutes"),
+        field("Serveur", text("db_host", v.get("db_host", ""), 'placeholder="local"'), "Vide : ce serveur"),
+        field("Port", text("db_port", v.get("db_port", ""), 'type="number" min="1" max="65535" placeholder="par défaut"')),
+        field("Utilisateur", text("db_user", v.get("db_user", ""), 'autocomplete="off"')),
+        field("Mot de passe", text("db_password", "", 'type="password" autocomplete="new-password"'),
+              "Vide : garder celui enregistré" if v.get("db_secrets_file") else ""))
+
+
 def job_values(d, dests, own):
-    v = {k: d.get(k, "") for k in ("source", "mode", "retention_days", "exclude", "retries", "retry_delay", "job_timeout", "min_free_mb", "gpg_recipient")}
+    v = {k: d.get(k, "") for k in ("source", "mode", "retention_days", "exclude", "retries", "retry_delay", "job_timeout", "min_free_mb", "gpg_recipient",
+                                   "db_type", "db_names", "db_host", "db_port", "db_user", "db_password")}
     v.update({k: yes(d, k) for k in ("delete", "retry_backoff", "gpg")}, schedule=schedule_from(d))
     if not own:
         v["destinations"] = targets_from(d, dests)

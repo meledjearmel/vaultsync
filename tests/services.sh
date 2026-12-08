@@ -54,5 +54,21 @@ EOF
 (echo testpass; echo testpass) | smbpasswd -a -s tester >/dev/null
 smbd -D
 
+# MariaDB et PostgreSQL : comptes tester/testpass, bases de démonstration
+mkdir -p /run/mysqld && chown mysql:mysql /run/mysqld
+(mysqld_safe >/dev/null 2>&1 &)
+for _i in $(seq 1 30); do mysqladmin ping >/dev/null 2>&1 && break; sleep 1; done
+mysql <<'EOF'
+CREATE USER IF NOT EXISTS tester@localhost IDENTIFIED BY 'testpass';
+GRANT ALL ON *.* TO tester@localhost;
+CREATE DATABASE shop;
+CREATE TABLE shop.items (id INT, label VARCHAR(20));
+INSERT INTO shop.items VALUES (42, 'velo');
+CREATE DATABASE blog;
+EOF
+service postgresql start >/dev/null
+su postgres -c "psql -q -c \"CREATE ROLE tester LOGIN CREATEDB PASSWORD 'testpass'\" && createdb -O tester app" >/dev/null
+PGPASSWORD=testpass psql -q -h 127.0.0.1 -U tester -d app -c "CREATE TABLE notes (id int, txt text); INSERT INTO notes VALUES (7, 'bonjour');" >/dev/null
+
 sleep 1
 exec su tester -s /bin/sh -c "$*"

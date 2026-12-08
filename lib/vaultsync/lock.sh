@@ -75,5 +75,7 @@ cleanup() {
 	WORK_DIR=''
 	lock_release "$LOCK_SLOT"; LOCK_SLOT=''
 	lock_release "$LOCK_JOB"; LOCK_JOB=''
+	[ -n "${DB_WORK:-}" ] && rm -rf "$DB_WORK"
+	DB_WORK=
 }
 

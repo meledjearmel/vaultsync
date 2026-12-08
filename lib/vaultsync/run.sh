@@ -433,8 +433,15 @@ run_job() {
 		if [ "$DRY_RUN" -eq 0 ] && [ "$J_job_timeout" -gt 0 ]; then
 			watchdog_start "$J_job_timeout"
 		fi
-		run_targets
-		_rc=$?
+		if [ -n "$J_db_type" ]; then
+			db_dump_all
+			_rc=$?
+			db_cleanup
+		fi
+		if [ "$_rc" -eq 0 ]; then
+			run_targets
+			_rc=$?
+		fi
 		watchdog_stop
 	fi
 

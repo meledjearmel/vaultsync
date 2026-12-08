@@ -1,0 +1,179 @@
+#!/bin/sh
+# Sauvegarde de bases de données (MariaDB et PostgreSQL démarrés par
+# services.sh, compte tester/testpass). Usage : tests/db-tests.sh [shell]
+# shellcheck disable=SC2016 # sh -c '...' : expansion voulue côté sous-shell
+set -u
+
+SHELL_UNDER_TEST=${1:-sh}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT=$ROOT/bin/vaultsync
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+export VAULTSYNC_CONFIG="$TMP/conf/vaultsync.conf"
+export VAULTSYNC_LOG_DIR="$TMP/log"
+export VAULTSYNC_STATE_DIR="$TMP/state"
+export VAULTSYNC_SSH="$ROOT/tests/fake-ssh"
+mkdir -p "$TMP/conf" "$TMP/remote"
+chmod 700 "$TMP/conf"
+
+PASS=0
+FAIL=0
+vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+
+check() { # description code_attendu commande...
+	_desc=$1; _want=$2; shift 2
+	"$@" >"$TMP/out" 2>&1
+	_got=$?
+	if [ "$_got" -eq "$_want" ]; then
+		PASS=$((PASS + 1))
+	else
+		FAIL=$((FAIL + 1))
+		printf 'ÉCHEC : %s (attendu %s, obtenu %s)\n' "$_desc" "$_want" "$_got"
+		sed 's/^/    | /' "$TMP/out"
+		[ -f "$TMP/last.log" ] && sed 's/^/    log| /' "$TMP/last.log"
+	fi
+}
+ok() { _d=$1; shift; if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s\n' "$_d"; fi; }
+contains() { # description motif
+	if grep -q -- "$2" "$TMP/out"; then PASS=$((PASS + 1)); else
+		FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s (motif absent : %s)\n' "$1" "$2"; sed 's/^/    | /' "$TMP/out"
+	fi
+}
+# shellcheck disable=SC2012 # noms de logs maîtrisés
+lastlog() { cat "$(ls -t "$VAULTSYNC_LOG_DIR/jobs/$1"/*.log | head -n 1)"; }
+
+conf() { # bloc [job] supplémentaire
+	{
+		printf '[global]\nmax_parallel=1\nqueue_timeout=5\n\n'
+		cat
+	} >"$VAULTSYNC_CONFIG"
+	chmod 600 "$VAULTSYNC_CONFIG"
+}
+
+printf 'password=testpass\n' >"$TMP/conf/db.secret"
+chmod 600 "$TMP/conf/db.secret"
+printf '[client]\nuser=tester\npassword=testpass\n' >"$TMP/my.cnf"
+my() { mysql --defaults-extra-file="$TMP/my.cnf" -N -B "$@"; }
+
+# --- validation ---
+conf <<EOF
+[bad]
+protocol=ssh
+host=b
+user=bk
+source=$TMP/dumps
+destination=$TMP/remote/bad
+db_type=oracle
+db_port=abc
+EOF
+check 'db_type et db_port invalides refusés' 3 vs check
+contains 'message db_type' 'db_type doit valoir mysql ou postgres'
+contains 'message db_port' 'db_port doit être un entier'
+
+# --- MariaDB : toutes les bases ---
+mysql_conf() { # db_names [secret]
+	conf <<EOF
+[shop]
+protocol=ssh
+host=b
+user=bk
+source=$TMP/my
+destination=$TMP/remote/my
+db_type=mysql
+db_names=$1
+db_user=tester
+db_secrets_file=${2:-$TMP/conf/db.secret}
+EOF
+}
+mysql_conf all
+check 'mysql : toutes les bases' 0 vs run shop
+lastlog shop >"$TMP/out"
+contains 'bases exportées' 'base(s) exportée(s)'
+ok 'shop.sql.gz envoyé' test -s "$TMP/remote/my/current/shop.sql.gz"
+ok 'blog.sql.gz envoyé' test -s "$TMP/remote/my/current/blog.sql.gz"
+ok 'information_schema exclue' test ! -e "$TMP/my/information_schema.sql.gz"
+ok 'dossier des exports en 700' sh -c 'ls -ld "$1" | grep -q "^drwx------"' _ "$TMP/my"
+ok 'export contenant la création de la base' sh -c 'gzip -dc "$1" | grep -q "CREATE DATABASE.*shop"' _ "$TMP/remote/my/current/shop.sql.gz"
+ok 'pas de fichier temporaire laissé' sh -c '! ls -A "$1" | grep -q "part$"' _ "$TMP/my"
+ok 'mot de passe absent du log' sh -c '! grep -rq testpass "$1"' _ "$TMP/log"
+
+# restauration réelle : la base supprimée revient depuis la copie
+my -e 'DROP DATABASE shop'
+gzip -dc "$TMP/remote/my/current/shop.sql.gz" | my
+ok 'base restaurée depuis la sauvegarde' test "$(my -e 'SELECT label FROM shop.items WHERE id=42')" = velo
+
+# --- échecs : rien n'est envoyé, l'export précédent reste ---
+_before=$(cksum <"$TMP/my/shop.sql.gz")
+printf 'password=mauvais\n' >"$TMP/conf/bad.secret"
+chmod 600 "$TMP/conf/bad.secret"
+mysql_conf all "$TMP/conf/bad.secret"
+check 'mauvais mot de passe -> 10' 10 vs run shop
+lastlog shop >"$TMP/out"
+contains 'connexion impossible expliquée' 'connexion à la base impossible'
+ok 'export précédent intact' test "$(cksum <"$TMP/my/shop.sql.gz")" = "$_before"
+
+mysql_conf 'shop, absente'
+check 'base inconnue -> 8' 8 vs run shop
+lastlog shop >"$TMP/out"
+contains 'base en échec nommée' 'base absente en échec'
+contains 'sauvegarde annulée' 'sauvegarde annulée'
+
+chmod 644 "$TMP/conf/db.secret"
+mysql_conf shop
+check 'secret lisible par tous -> 8' 8 vs run shop
+chmod 600 "$TMP/conf/db.secret"
+
+mysql_conf shop
+check 'une seule base' 0 vs run shop
+ok 'export d une base retirée supprimé' test ! -e "$TMP/my/blog.sql.gz"
+ok 'shop conservé' test -s "$TMP/my/shop.sql.gz"
+
+# --- PostgreSQL ---
+conf <<EOF
+[pg]
+protocol=ssh
+host=b
+user=bk
+source=$TMP/pg
+destination=$TMP/remote/pg
+mode=archive
+db_type=postgres
+db_names=app
+db_host=127.0.0.1
+db_user=tester
+db_secrets_file=$TMP/conf/db.secret
+EOF
+check 'postgres : base app' 0 vs run pg
+ok 'app.dump créé' test -s "$TMP/pg/app.dump"
+ok 'archive envoyée' sh -c 'ls "$1"/archives/*.tar.gz >/dev/null 2>&1' _ "$TMP/remote/pg"
+_n=$(PGPASSWORD=testpass psql -X -A -t -h 127.0.0.1 -U tester -d postgres -c "SELECT count(*) FROM pg_database WHERE datname='app_r'")
+[ "$_n" = 1 ] && PGPASSWORD=testpass dropdb -h 127.0.0.1 -U tester app_r
+PGPASSWORD=testpass createdb -h 127.0.0.1 -U tester app_r
+PGPASSWORD=testpass pg_restore -h 127.0.0.1 -U tester -d app_r "$TMP/pg/app.dump"
+ok 'pg_restore dans une nouvelle base' test "$(PGPASSWORD=testpass psql -X -A -t -h 127.0.0.1 -U tester -d app_r -c 'SELECT txt FROM notes WHERE id=7')" = bonjour
+
+# --- édition (page web) : mot de passe rangé à part ---
+conf </dev/null
+printf 'source=%s\ndestinations=\ndb_type=mysql\ndb_names=shop\ndb_user=tester\ndb_password=testpass\nschedule=\n' "$TMP/w" >"$TMP/in"
+check 'job put sans destination refusé' 3 vs job put --new w <"$TMP/in"
+cat >>"$VAULTSYNC_CONFIG" <<EOF
+[dest:loc]
+protocol=ssh
+host=b
+user=bk
+host_key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+EOF
+printf 'source=%s\ndestinations=loc:%s\ndb_type=mysql\ndb_names=shop\ndb_user=tester\ndb_password=testpass\n' "$TMP/w" "$TMP/remote/w" >"$TMP/in"
+check 'job put avec base' 0 vs job put --new w <"$TMP/in"
+_sf=$(sed -n 's/^db_secrets_file=//p' "$VAULTSYNC_CONFIG")
+ok 'secret créé en 600' sh -c '[ -f "$1" ] && ls -l "$1" | grep -q "^-rw-------"' _ "$_sf"
+ok 'mot de passe hors de la configuration' sh -c '! grep -q testpass "$1"' _ "$VAULTSYNC_CONFIG"
+printf 'db_names=shop,blog\ndb_password=\n' >"$TMP/in"
+check 'modification sans mot de passe : conservé' 0 vs job put w <"$TMP/in"
+ok 'secret toujours référencé' grep -q "^db_secrets_file=$_sf" "$VAULTSYNC_CONFIG"
+check 'job w lancé' 0 vs run w
+ok 'deux bases envoyées' test -s "$TMP/remote/w/current/blog.sql.gz"
+
+printf '%s : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

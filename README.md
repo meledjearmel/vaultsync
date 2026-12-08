@@ -371,6 +371,32 @@ retry_delay=300
 retry_backoff=yes       ; 5 min, puis 10, puis 20
 ```
 
+### Sauvegarder des bases de données
+
+Un job peut exporter des bases MariaDB/MySQL ou PostgreSQL juste avant chaque sauvegarde (aussi dans la section **Base de données** du formulaire d'un job, sur la page web). Son `source` devient le dossier des exports : prends un dossier réservé à cet usage, que vaultsync crée en mode 700.
+
+```ini
+[bases]
+destinations=nas:/backup/bases
+source=/var/backups/bases     ; les exports sont écrits ici, puis envoyés
+schedule=daily 01:30
+db_type=mysql                 ; ou postgres
+db_names=all                  ; ou : boutique, blog
+```
+
+- **Sans `db_user`** (vaultsync lancé en root), la connexion est locale en administrateur : socket de root pour MariaDB, compte `postgres` pour PostgreSQL. Rien à configurer sur Debian.
+- **Avec un compte** : `db_user=sauvegarde` et le mot de passe dans un fichier en mode 600 (`db_secrets_file`, ligne `password=...`). Depuis la page web, le mot de passe saisi est rangé là automatiquement. Il ne passe jamais sur la ligne de commande, et ne figure ni dans la configuration ni dans les logs.
+- **Fichiers produits** : `NOM.sql.gz` pour MariaDB/MySQL (`mysqldump --single-transaction`, la base est recréée à l'import) et `NOM.dump` pour PostgreSQL (`pg_dump -Fc`), avec `_globals.sql.gz` (rôles) si le compte est superutilisateur.
+- **Si une seule base échoue** (connexion, base absente, disque plein), la sauvegarde est annulée et signalée en échec. Les exports précédents et la copie distante restent intacts.
+- Une base retirée de la liste voit son export local supprimé. Les copies déjà envoyées suivent la rétention habituelle.
+
+Le reste ne change pas : modes, chiffrement gpg, rétention, plusieurs destinations, alertes. Pour remettre une base en place, restaure d'abord le fichier (voir ci-dessous), puis :
+
+```sh
+gunzip -c boutique.sql.gz | mysql                 # MariaDB/MySQL : recrée la base « boutique »
+createdb app && pg_restore -d app app.dump        # PostgreSQL (sous le compte postgres)
+```
+
 ---
 
 ## Restaurer une sauvegarde
@@ -470,6 +496,11 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `smb_mount` | — | point de montage CIFS (SMB monté) |
 | `tls_verify` | `yes` | FTPS : `no` seulement pour un certificat auto-signé de confiance |
 | `destinations` | — | `nom:dossier[:mode], …` : envoi vers des destinations nommées (remplace `protocol`, `host`, `user`, `port`, `destination`, `ssh_key`, `secrets_file`, `smb_*`) |
+| `db_type` | — | `mysql` (MariaDB aussi) ou `postgres` : exporte des bases dans `source` avant chaque sauvegarde |
+| `db_names` | `all` | bases à exporter, séparées par des virgules |
+| `db_host`, `db_port` | local | serveur de bases (vide : socket local) |
+| `db_user` | — | compte de connexion (vide : administrateur local, vaultsync lancé en root) |
+| `db_secrets_file` | — | fichier en mode 600 contenant `password=...` (exige `db_user`) |
 
 ### `[dest:NOM]` : destinations nommées
 
@@ -673,6 +704,7 @@ lib/vaultsync/
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
   usage.sh                  espace occupé sur les destinations (mesure, historique)
   catchup.sh                rattrapage au démarrage, lignes cron annexes
+  db.sh                     export des bases MariaDB/MySQL et PostgreSQL avant la sauvegarde
   summary.sh                résumé quotidien et sa ligne cron
   restore.sh                restauration (liste des points, téléchargement, extraction)
   edit.sh                   création et modification sans question (page web)
@@ -710,6 +742,7 @@ sh tests/lint.sh                         # shellcheck
 | `setup-tests` | assistant, clé SSH |
 | `web-tests` | comptes, serveur, scénario HTTP complet, création et modification en HTTPS, démarrage au boot, page statique |
 | `dest-tests` | destinations : validation, plusieurs destinations, secrets, clé d'hôte (vrai sshd), assistant |
+| `db-tests` | bases : exports MariaDB et PostgreSQL réels, échecs (mot de passe, base absente), restauration, édition |
 
 Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh` simule les réponses ; SFTP et la clé d'hôte épinglée, eux, sont testés contre un vrai `sshd`), un vrai montage CIFS, la saisie masquée sur un vrai terminal, `ssh-copy-id` réel et l'installation réelle de paquets.
 
