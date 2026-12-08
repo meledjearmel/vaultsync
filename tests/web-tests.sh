@@ -178,5 +178,31 @@ cat "$TMP/edit.out"
 ok 'création et modification depuis la page' test "$_we" -eq 0
 ok 'aucun mot de passe dans les logs' sh -c '! grep -rqE "testpass|nouveau-mot" "$1"' _ "$TMP/log2"
 
+# --- sessions conservées au redémarrage de la page ---
+wget_page() { # cookie chemin -> code HTTP
+	python3 -c "
+import http.client, ssl, sys
+c = http.client.HTTPSConnection('$IP', $PORT, context=ssl._create_unverified_context(), timeout=10)
+c.request('GET', sys.argv[2], headers={'Cookie': 'vs_session=' + sys.argv[1]}); print(c.getresponse().status)" "$@"
+}
+COOKIE=$(python3 -c "
+import http.client, ssl, urllib.parse
+c = http.client.HTTPSConnection('$IP', $PORT, context=ssl._create_unverified_context(), timeout=10)
+c.request('POST', '/login', urllib.parse.urlencode({'user': 'admin', 'password': 'nouveau-mot-de-passe'}),
+          {'Content-Type': 'application/x-www-form-urlencoded', 'Origin': 'https://$IP:$PORT', 'Host': '$IP:$PORT'})
+print(c.getresponse().getheader('Set-Cookie', '').split(';')[0].partition('=')[2])")
+ok 'connexion obtenue' test -n "$COOKIE"
+ok 'session valide' test "$(wget_page "$COOKIE" /)" = 200
+SF=$TMP/state2/web/sessions.json
+ok 'fichier des sessions en 600' sh -c 'ls -l "$1" | grep -q "^-rw-------"' _ "$SF"
+ok 'jeton absent du fichier' sh -c '! grep -q "$1" "$2"' _ "$COOKIE" "$SF"
+vs web stop >/dev/null 2>&1
+code 'redémarrage de la page' 0 vs web start
+ok 'toujours connecté après redémarrage' test "$(wget_page "$COOKIE" /)" = 200
+printf 'autre-mot-de-passe-9\nautre-mot-de-passe-9\n' | vs web passwd admin >/dev/null 2>&1
+ok 'mot de passe changé en ligne de commande : session fermée' test "$(wget_page "$COOKIE" /)" = 303
+ok 'faux jeton refusé' test "$(wget_page 'abc' /)" = 303
+vs web stop >/dev/null 2>&1
+
 printf '%s (web) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

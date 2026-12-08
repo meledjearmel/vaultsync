@@ -1,5 +1,5 @@
 # vaultsync-web : serveur de consultation et de pilotage (lancé par vaultsync web start)
-import hashlib, hmac, http.server, os, re, secrets, socket, ssl, subprocess, sys, threading, time, urllib.parse
+import hashlib, hmac, http.server, json, os, re, secrets, socket, ssl, subprocess, sys, threading, time, urllib.parse
 
 # python3 -I ignore le dossier du script : modules voisins chargés explicitement
 sys.dont_write_bytecode = True
@@ -36,6 +36,55 @@ ACTIONS = {
 }
 SECRET_RE = re.compile(r"((?:pass(?:word)?|pwd|token|secret|api[_-]?key)\s*[=:]\s*)\S+", re.I)
 sessions, fails, lock = {}, {}, threading.Lock()
+# Sessions gardées sur disque (fichier 600) : un redémarrage de la page ne
+# déconnecte personne. Seule l'empreinte SHA-256 du jeton y figure, jamais le
+# jeton du cookie. Une session meurt si le mot de passe du compte change.
+SESSION_FILE = os.environ.get("VS_SESSIONS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "sessions.json")
+
+
+def token_key(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def password_stamp(user):
+    """Empreinte courte du hachage enregistré : change avec le mot de passe."""
+    try:
+        with open(PASSWD, encoding="utf-8") as f:
+            for line in f:
+                u, _, h = line.rstrip("\n").partition(":")
+                if u == user:
+                    return hashlib.sha256(h.encode()).hexdigest()[:16]
+    except OSError:
+        pass
+    return None
+
+
+def sessions_save():
+    """À appeler avec lock tenu."""
+    tmp = SESSION_FILE + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({k: {x: s[x] for x in ("user", "csrf", "created", "last", "pw")} for k, s in sessions.items()}, f)
+        os.replace(tmp, SESSION_FILE)
+    except OSError as e:
+        sys.stderr.write("sessions non enregistrées : %s\n" % e)
+
+
+def sessions_load():
+    now = time.time()
+    try:
+        with open(SESSION_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    for k, s in data.items() if isinstance(data, dict) else ():
+        try:
+            if (re.fullmatch(r"[0-9a-f]{64}", k) and now - s["last"] <= SESSION_IDLE and now - s["created"] <= SESSION_MAX
+                    and s["pw"] == password_stamp(s["user"])):
+                sessions[k] = {x: s[x] for x in ("user", "csrf", "created", "last", "pw")}
+        except (KeyError, TypeError):
+            continue
 # sous-commandes lancées sans terminal : aucune question (ex. proposition de clé SSH)
 ENV = dict(os.environ, VAULTSYNC_NONINTERACTIVE="1")
 # Feuille de style (voir style.css) : copiée à côté de
@@ -149,13 +198,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         m = re.search(r"(?:^|;\s*)vs_session=([A-Za-z0-9_-]+)", cookie)
         if not m:
             return None
+        key = token_key(m.group(1))
         with lock:
-            s = sessions.get(m.group(1))
+            s = sessions.get(key)
             now = time.time()
-            if not s or now - s["last"] > SESSION_IDLE or now - s["created"] > SESSION_MAX:
-                sessions.pop(m.group(1), None)
+            if not s or now - s["last"] > SESSION_IDLE or now - s["created"] > SESSION_MAX or s["pw"] != password_stamp(s["user"]):
+                if sessions.pop(key, None):
+                    sessions_save()
                 return None
-            s["last"] = now
+            if now - s["last"] > 60:  # écriture sur disque au plus une fois par minute
+                s["last"] = now
+                sessions_save()
             s["token"] = m.group(1)
             return s
 
@@ -521,6 +574,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with lock:  # les autres sessions de ce compte sont fermées
                 for t in [t for t, s in sessions.items() if s["user"] == sess["user"] and s is not sess]:
                     del sessions[t]
+                sess["pw"] = password_stamp(sess["user"])
+                sessions_save()
         self.settings(sess, messages(err) if rc else "", "Mot de passe changé.")
 
     def dest_button(self, sess, name):
@@ -607,7 +662,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(403, "jeton CSRF invalide", "text/plain; charset=utf-8")
         if path == "/logout":
             with lock:
-                sessions.pop(sess["token"], None)
+                sessions.pop(token_key(sess["token"]), None)
+                sessions_save()
             return self.redirect("/login", [("Set-Cookie", "vs_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
         if path == "/action":
             return self.do_action(sess, data)
@@ -641,7 +697,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with lock:
             fails.pop(ip, None)
             token = secrets.token_urlsafe(32)
-            sessions[token] = {"user": user, "csrf": secrets.token_urlsafe(32), "created": now, "last": now}
+            sessions[token_key(token)] = {"user": user, "csrf": secrets.token_urlsafe(32), "created": now, "last": now, "pw": password_stamp(user)}
+            sessions_save()
         self.log_message("connexion de %r", user)
         self.redirect("/", [("Set-Cookie", "vs_session=%s; Path=/; HttpOnly; SameSite=Strict%s" % (token, SECURE))])
 
@@ -711,6 +768,7 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    sessions_load()
     srv = Server((BIND, PORT), Handler)
     if TLS:
         srv.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

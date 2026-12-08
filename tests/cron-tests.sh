@@ -2,6 +2,7 @@
 # Tests cron (étape 3) : utilise le vrai crontab de l'utilisateur courant.
 # À lancer dans le conteneur de test (tests/docker-test.sh) : le crontab
 # existant est sauvegardé puis restauré, mais évitez de le lancer sur un poste.
+# shellcheck disable=SC2016 # sh -c '...' : expansion voulue côté sous-shell
 set -u
 
 SHELL_UNDER_TEST=${1:-sh}

@@ -609,7 +609,7 @@ Les serveurs de destination :
 
 **Démarrage automatique** : `web enable` ajoute une ligne `@reboot` au crontab, après confirmation. Si l'adresse réseau n'est pas encore prête au démarrage, vaultsync réessaie toutes les 10 s pendant 3 minutes (`VAULTSYNC_BOOT_WAIT`). `web disable` retire cette ligne.
 
-**Sécurité** : mots de passe hachés (PBKDF2-SHA256), session de 30 min d'inactivité (12 h au maximum), adresse bloquée 15 min après 5 échecs de connexion, protection CSRF et contrôle de l'origine, aucun JavaScript. Un mot de passe de destination saisi dans la page est enregistré dans un fichier en 600 et n'est jamais réaffiché ; il est redemandé si le serveur change. L'empreinte d'un serveur SSH est à confirmer avant l'enregistrement. Les alertes (des commandes), les chemins de clés et les montages ne se modifient que sur le serveur.
+**Sécurité** : mots de passe hachés (PBKDF2-SHA256), session de 30 min d'inactivité (12 h au maximum), conservée quand la page redémarre (`web/sessions.json` en 600, avec seulement l'empreinte des jetons) et fermée si le mot de passe du compte change, adresse bloquée 15 min après 5 échecs de connexion, protection CSRF et contrôle de l'origine, aucun JavaScript. Un mot de passe de destination saisi dans la page est enregistré dans un fichier en 600 et n'est jamais réaffiché ; il est redemandé si le serveur change. L'empreinte d'un serveur SSH est à confirmer avant l'enregistrement. Les alertes (des commandes), les chemins de clés et les montages ne se modifient que sur le serveur.
 
 **Sans python3** : `web start` génère une page HTML statique en lecture seule (`web/index.html` dans le dossier d'état), mise à jour après chaque job. Elle n'est pas servie sur le réseau ; ouvre-la localement.
 
@@ -700,7 +700,6 @@ Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh`
 ### Limites connues
 
 - La page web ne modifie ni les alertes, ni la connexion d'un job sans destination nommée : utilise `vaultsync setup <job>`.
-- Les sessions web sont perdues au redémarrage du serveur web.
 - smbclient ne permet pas l'incrémental : monte le partage (`smb_mount`) pour en profiter.
 - Les planifications `cron …` (expression libre) ne sont pas rattrapées après un arrêt de la machine.
 
