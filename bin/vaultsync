@@ -89,6 +89,7 @@ Commandes :
   list [--porcelain]    liste les jobs (--porcelain : format machine)
   status [job]          liste les jobs ou détaille un job
   check                 valide la configuration
+  notify-test           envoie une notification de test (notify_url, notify_email)
   test-hook <job> [success|failure]
                         exécute le hook du job avec des variables de test
   deps [--check]        vérifie (et installe après confirmation) les dépendances
@@ -146,6 +147,7 @@ main() {
 		;;
 	check) cmd_check ;;
 	test-hook) cmd_test_hook "$@" ;;
+	notify-test) cmd_notify_test "$@" ;;
 	setup) cmd_setup "$@" ;;
 	keygen) cmd_keygen "$@" ;;
 	install) cmd_install "$@" ;;

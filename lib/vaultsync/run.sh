@@ -255,6 +255,74 @@ run_hook() {
 	return "$_hrc"
 }
 
+# --- Notifications (réglées dans [global], modifiables depuis la page web) ---------
+# Aucune commande n'est exécutée : vaultsync envoie lui-même le message
+# (POST vers notify_url avec curl, e-mail avec sendmail ou mail).
+notify_post() { # url titre tags message : curl, sinon wget, sinon python3
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsS -m 20 -H "Title: $2" -H "Tags: $3" --data-binary "$4" "$1"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O - -T 20 --header="Title: $2" --header="Tags: $3" --post-data="$4" "$1"
+	elif command -v python3 >/dev/null 2>&1; then
+		python3 -I -c 'import sys, urllib.request
+urllib.request.urlopen(urllib.request.Request(sys.argv[1], sys.argv[4].encode(), {"Title": sys.argv[2], "Tags": sys.argv[3]}), timeout=20)' "$@"
+	else
+		printf 'curl, wget ou python3 requis\n' >&2
+		return 1
+	fi
+}
+
+notify_send() { # success|failure code durée [test]
+	[ -n "$G_notify_url$G_notify_email" ] || return 0
+	[ "$1" = failure ] || [ "$G_notify_on" = always ] || [ "${4:-0}" = 1 ] || return 0
+	_nh=$(hostname 2>/dev/null || uname -n)
+	if [ "$1" = success ]; then _ns="réussi"; else _ns="en échec (code $2)"; fi
+	_nt="vaultsync : $J_name $_ns sur $_nh"
+	[ "${4:-0}" = 1 ] && _nt="[test] $_nt"
+	_nm="$_nt
+durée : $3 s
+log : $RUN_LOG"
+	_nrc=0
+	if [ -n "$G_notify_url" ]; then
+		if notify_post "$G_notify_url" "vaultsync $J_name" "$1" "$_nm" >/dev/null 2>>"${RUN_LOG:-/dev/null}"; then
+			log INFO "notification envoyée ($G_notify_url)"
+		else
+			log WARN "notification : envoi vers $G_notify_url impossible"; _nrc=1
+		fi
+	fi
+	if [ -n "$G_notify_email" ]; then
+		_nsm=$(command -v sendmail 2>/dev/null || { [ -x /usr/sbin/sendmail ] && printf /usr/sbin/sendmail; })
+		if [ -n "$_nsm" ]; then
+			printf 'To: %s\nSubject: %s\nContent-Type: text/plain; charset=UTF-8\n\n%s\n' "$G_notify_email" "$_nt" "$_nm" | "$_nsm" -i "$G_notify_email"
+		elif command -v mail >/dev/null 2>&1; then
+			printf '%s\n' "$_nm" | mail -s "$_nt" "$G_notify_email"
+		else
+			false
+		fi 2>>"${RUN_LOG:-/dev/null}"
+		if [ $? -eq 0 ]; then
+			log INFO "e-mail envoyé à $G_notify_email"
+		else
+			log WARN "e-mail vers $G_notify_email impossible (sendmail ou mail requis)"; _nrc=1
+		fi
+	fi
+	return "$_nrc"
+}
+
+cmd_notify_test() { # [job]
+	config_perm_check
+	global_load
+	global_validate || die "$E_CONFIG" "réglages invalides"
+	[ -n "$G_notify_url$G_notify_email" ] || die "$E_CONFIG" "aucune notification réglée (notify_url ou notify_email)"
+	ensure_dirs
+	J_name=${1:-test}
+	RUN_LOG=$LOG_DIR/vaultsync.log
+	if notify_send failure "$E_TRANSFER" 0 1; then
+		printf 'notification de test envoyée\n'
+	else
+		die "$E_GENERIC" "envoi impossible : voir $RUN_LOG"
+	fi
+}
+
 cmd_test_hook() { # job [success|failure]
 	[ $# -ge 1 ] && [ $# -le 2 ] || die "$E_USAGE" "usage : $PROG test-hook <job> [success|failure]"
 	_kind=${2:-failure}
@@ -290,6 +358,7 @@ run_job_invalid() { # job
 	log ERROR "configuration invalide : job non exécuté (voir '$PROG check')"
 	status_write "$1" "last_end=$(now_iso)" "last_status=failure" "last_rc=$E_CONFIG" "last_log=$RUN_LOG"
 	run_hook failure "$E_CONFIG" 0
+	notify_send failure "$E_CONFIG" 0
 	exit "$E_CONFIG"
 }
 
@@ -362,6 +431,7 @@ run_job() {
 	cleanup
 	if [ "$DRY_RUN" -eq 0 ]; then
 		run_hook "$_st" "$_rc" "$_dur"
+		notify_send "$_st" "$_rc" "$_dur"
 		# sans python3 : page statique régénérée après chaque job (SPEC §12)
 		has_python || web_static >/dev/null 2>&1
 	fi

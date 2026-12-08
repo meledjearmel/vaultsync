@@ -174,5 +174,38 @@ ok 'on_failure sur file d attente' test "$(hook_field 3)" = 7
 kill "$HOLDER"
 rm -rf "$VAULTSYNC_STATE_DIR/locks/global.1"
 
+# --- notifications intégrées (sans commande) ---
+NPORT=18911
+rm -f "$TMP/notif"
+python3 -c "
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers['Content-Length'])).decode()
+        open(sys.argv[2], 'a').write(self.headers.get('Title', '') + '|' + b.replace(chr(10), ' ') + chr(10))
+        self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()" "$NPORT" "$TMP/notif" &
+NSRV=$!
+sleep 1
+conf
+printf '[global]\nnotify_url=http://127.0.0.1:%s/alerte\n' "$NPORT" | cat - "$VAULTSYNC_CONFIG" >"$TMP/c" && mv "$TMP/c" "$VAULTSYNC_CONFIG"
+chmod 600 "$VAULTSYNC_CONFIG"
+code 'succès : pas de notification par défaut' 0 vs run web
+ok 'rien reçu' test ! -s "$TMP/notif"
+sed -i "s|^source=.*|source=$TMP/absent|" "$VAULTSYNC_CONFIG"
+code 'échec notifié' 8 vs run web
+ok 'message reçu' grep -q 'vaultsync web|vaultsync : web en échec (code 8)' "$TMP/notif"
+code 'notify-test' 0 vs notify-test
+ok 'test reçu' grep -q '\[test\]' "$TMP/notif"
+sed -i 's|^notify_url=.*|notify_url=http://127.0.0.1:1/x|' "$VAULTSYNC_CONFIG"
+code 'serveur injoignable expliqué' 1 vs notify-test
+sed -i 's|^notify_url=.*|notify_url=http://x/$(touch /tmp/pirate)|' "$VAULTSYNC_CONFIG"
+code 'adresse avec caractères spéciaux refusée' 3 vs check
+code 'notify_on invalide refusé' 3 sh -c 'printf "notify_on=parfois\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+code 'e-mail invalide refusé' 3 sh -c 'printf "notify_url=\nnotify_email=-oX@y\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+ok 'aucune commande exécutée' test ! -e /tmp/pirate
+kill "$NSRV"
+
 printf '%s (réessais/hooks) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

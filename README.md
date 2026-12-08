@@ -243,6 +243,19 @@ Chaque nuit, seuls les fichiers modifiés partent dans `current/`. Le dimanche, 
 
 ### Être prévenu en cas d'échec
 
+Le plus simple : **Réglages → Alertes** dans la page web, ou dans `[global]` :
+
+```ini
+[global]
+notify_url=https://ntfy.sh/mon-sujet-secret   ; ntfy, ou tout webhook qui accepte un POST de texte
+notify_email=admin@example.com                ; envoyé avec sendmail ou mail
+notify_on=failure                             ; ou always : aussi en cas de succès
+```
+
+`vaultsync notify-test` envoie un message de test. Le message est envoyé par vaultsync lui-même, avec curl, wget ou python3 (aucune commande n'est exécutée), pour tous les jobs. Avec ntfy, installe l'application sur ton téléphone et abonne-toi au même sujet, choisi difficile à deviner.
+
+Pour un besoin plus particulier, chaque job peut aussi lancer sa propre commande :
+
 ```ini
 on_failure=/usr/local/bin/alerte.sh
 ```
@@ -398,6 +411,9 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `log_retention_days` | `30` | durée de conservation des logs de job |
 | `web_bind` | `127.0.0.1` | adresse d'écoute de la page web |
 | `web_port` | `8765` | port de la page web |
+| `notify_url` | | adresse qui reçoit un POST à chaque alerte (ntfy, webhook) |
+| `notify_email` | | e-mail prévenu à chaque alerte |
+| `notify_on` | `failure` | `failure` ou `always` |
 
 ### Clés d'un job
 
@@ -473,6 +489,7 @@ vaultsync [options] <commande> [arguments]
 | `show <job>` | paramètres du job, secrets masqués |
 | `enable` / `disable <job>` | active ou suspend un job |
 | `check` | valide la configuration |
+| `notify-test` | envoie une notification de test (`notify_url`, `notify_email`) |
 | `test-hook <job> [success\|failure]` | lance l'alerte du job avec des valeurs de test |
 | `deps [--check]` | vérifie les outils ; propose de les installer (`--check` : vérification seule) |
 | `web start\|stop\|status` | page web |
@@ -539,7 +556,7 @@ vaultsync web enable          # la relancer à chaque démarrage du serveur
 
 Elle permet de :
 - créer, modifier et supprimer une sauvegarde ou une destination (SSH, SMB, SFTP, FTPS), même sans configuration au départ ;
-- changer les réglages généraux et ton mot de passe ;
+- régler les alertes (ntfy, webhook, e-mail) et les tester, changer les réglages généraux et ton mot de passe ;
 - voir les jobs, leur dernier résultat, leurs paramètres et leurs logs (filtres par niveau et par texte) ;
 - pour un job à plusieurs destinations, le dernier résultat de chacune ; la page « Destinations » liste les serveurs, leur empreinte, les jobs qui les utilisent, et permet de tester la connexion ;
 - lancer un job ou un dry-run, tester une alerte ;

@@ -115,6 +115,11 @@ csrf = good
 st, body = req("/settings", {"max_parallel": "2", "queue_timeout": "60", "log_retention_days": "10"})
 check("réglages enregistrés", st == 200 and "max_parallel=2" in conf() and "web_port=" in conf(), body)
 check("réglage invalide refusé", req("/settings", {"max_parallel": "x", "queue_timeout": "60", "log_retention_days": "10"})[0] == 400)
+st, body = req("/alerts", {"notify_url": "https://ntfy.sh/a;touch /tmp/pirate", "notify_email": "", "notify_on": "failure"})
+check("alerte avec commande refusée", st == 400 and "pirate" not in conf(), body)
+st, body = req("/alerts", {"notify_url": "https://ntfy.sh/mon-sujet", "notify_email": "admin@example.com", "notify_on": "always"})
+check("alertes enregistrées", st == 200 and "notify_url=https://ntfy.sh/mon-sujet" in conf() and "notify_on=always" in conf(), body)
+check("bouton de test affiché", 'action="/notify-test"' in body)
 new = "nouveau-mot-de-passe"
 check("mot de passe actuel exigé", req("/password", {"current": "faux", "password": new, "again": new})[0] == 400)
 st, body = req("/password", {"current": PASSWORD, "password": new, "again": new})

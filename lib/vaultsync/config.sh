@@ -91,6 +91,9 @@ global_defaults() {
 	G_log_retention_days=30
 	G_web_bind=127.0.0.1
 	G_web_port=8765
+	G_notify_url=''
+	G_notify_email=''
+	G_notify_on=failure
 }
 
 global_load() {
@@ -107,6 +110,9 @@ global_load() {
 		log_retention_days) G_log_retention_days=$_v ;;
 		web_bind) G_web_bind=$_v ;;
 		web_port) G_web_port=$_v ;;
+		notify_url) G_notify_url=$_v ;;
+		notify_email) G_notify_email=$_v ;;
+		notify_on) G_notify_on=$_v ;;
 		esac
 	done <<EOF
 $(config_dump global)
@@ -217,6 +223,13 @@ global_validate() {
 	case $G_web_bind in
 	0 | 0.0.0.0 | '::' | '::0' | '*' | '') warn "config [global]: web_bind ne peut pas écouter sur toutes les interfaces"; _ge=1 ;;
 	esac
+	if [ -n "$G_notify_url" ] && ! v_notify_url "$G_notify_url"; then
+		warn "config [global]: notify_url doit être une adresse http(s)://… sans espace (ex. https://ntfy.sh/mon-sujet)"; _ge=1
+	fi
+	if [ -n "$G_notify_email" ] && ! v_email "$G_notify_email"; then
+		warn "config [global]: notify_email doit être une adresse e-mail"; _ge=1
+	fi
+	case $G_notify_on in failure | always) ;; *) warn "config [global]: notify_on doit valoir failure ou always"; _ge=1 ;; esac
 	return "$_ge"
 }
 
@@ -252,6 +265,18 @@ config_require_job() { # job
 	done
 	targets_overlap_check "$1" || _bad=1
 	[ "$_bad" -eq 0 ] || die "$E_CONFIG" "job $1 : configuration invalide ($CONFIG_FILE)"
+}
+
+v_notify_url() {
+	case $1 in http://?* | https://?*) ;; *) return 1 ;; esac
+	case $1 in *[!A-Za-z0-9._~:/?#=\&%+@,-]*) return 1 ;; esac
+	[ ${#1} -le 500 ]
+}
+
+v_email() {
+	case $1 in [A-Za-z0-9]*@?*.?*) ;; *) return 1 ;; esac
+	case $1 in *[!A-Za-z0-9._%+@-]* | *@*@*) return 1 ;; esac
+	[ ${#1} -le 254 ]
 }
 
 yesno() { if is_true "$1"; then printf o; else printf n; fi; }

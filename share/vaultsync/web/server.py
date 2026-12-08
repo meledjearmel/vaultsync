@@ -429,14 +429,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
         general = (forms.field("Sauvegardes simultanées", forms.text("max_parallel", v.get("max_parallel", "1"), num % 1)) +
                    forms.field("Attente maximale d'une place (s)", forms.text("queue_timeout", v.get("queue_timeout", "7200"), num % 0)) +
                    forms.field("Conserver les logs (jours)", forms.text("log_retention_days", v.get("log_retention_days", "30"), num % 1)))
+        alerts = (forms.field("Notification (ntfy ou webhook)", forms.text("notify_url", v.get("notify_url", ""), 'type="url" placeholder="https://ntfy.sh/mon-sujet-secret"'),
+                              "Reçoit un message à chaque alerte ; vide : aucune") +
+                  forms.field("E-mail", forms.text("notify_email", v.get("notify_email", ""), 'type="email" placeholder="admin@example.com"'),
+                              "Envoyé avec sendmail ou mail sur ce serveur ; vide : aucun") +
+                  forms.field("Prévenir", forms.select("notify_on", (("failure", "Seulement en cas d'échec"), ("always", "À chaque sauvegarde")), v.get("notify_on", "failure"))))
+        test = ('<form method="post" action="/notify-test" class="px-6 pb-6">%s<button class="%s">Envoyer une notification de test</button></form>'
+                % (self.csrf_field(sess), btn_class())) if v.get("notify_url") or v.get("notify_email") else ""
         pw = 'type="password" required %s'
         password = (forms.field("Mot de passe actuel", forms.text("current", "", pw % 'autocomplete="current-password"')) +
                     forms.field("Nouveau mot de passe", forms.text("password", "", pw % 'minlength="12" autocomplete="new-password"'), "12 caractères minimum") +
                     forms.field("Confirmation", forms.text("again", "", pw % 'minlength="12" autocomplete="new-password"')))
         box = lambda title, action, body, button: card(title, '<form class="stack p-6" method="post" action="%s">%s%s<div><button class="%s">%s</button></div></form>'
                                                        % (action, self.csrf_field(sess), body, btn_class("primary"), button))
-        self.page("Réglages", (result_box(False, error) if error else result_box(True, ok) if ok else "") + '<div class="grid-cards">%s%s</div>' % (
-            box("Sauvegardes", "/settings", general, "Enregistrer"), box("Mot de passe", "/password", password, "Changer le mot de passe")), sess, 400 if error else 200)
+        alert_box = box("Alertes", "/alerts", alerts, "Enregistrer")
+        alert_box = alert_box[:alert_box.rindex("</div>")] + test + "</div>" if test else alert_box
+        self.page("Réglages", (result_box(False, error) if error else result_box(True, ok) if ok else "") + '<div class="grid-cards">%s%s%s</div>' % (
+            alert_box, box("Sauvegardes", "/settings", general, "Enregistrer"), box("Mot de passe", "/password", password, "Changer le mot de passe")), sess, 400 if error else 200)
+
+    def alerts_save(self, sess, data):
+        rc, _, err = vs(["global", "put"], 60, {k: data.get(k, "").strip() for k in ("notify_url", "notify_email", "notify_on")})
+        self.settings(sess, messages(err) if rc else "", "Alertes enregistrées.")
+
+    def notify_test(self, sess, data):
+        rc, out, err = vs(["notify-test"], 60)
+        self.settings(sess, messages(err) if rc else "", "Notification de test envoyée : vérifie qu'elle est bien arrivée.")
 
     def settings_save(self, sess, data):
         rc, _, err = vs(["global", "put"], 60, {k: data.get(k, "") for k in ("max_parallel", "queue_timeout", "log_retention_days")})
@@ -549,7 +566,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in ("/job/delete", "/dest/delete"):
             return self.do_delete(sess, data, path.split("/")[1])
         handler = {"/job/save": self.job_save, "/dest/save": self.dest_save,
-                   "/settings": self.settings_save, "/password": self.password_save}.get(path)
+                   "/settings": self.settings_save, "/password": self.password_save,
+                   "/alerts": self.alerts_save, "/notify-test": self.notify_test}.get(path)
         if handler:
             return handler(sess, data)
         self.send(404, "inconnu", "text/plain; charset=utf-8")
