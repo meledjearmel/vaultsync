@@ -94,6 +94,7 @@ global_defaults() {
 	G_notify_url=''
 	G_notify_email=''
 	G_notify_on=failure
+	G_summary_time=''
 }
 
 global_load() {
@@ -113,6 +114,7 @@ global_load() {
 		notify_url) G_notify_url=$_v ;;
 		notify_email) G_notify_email=$_v ;;
 		notify_on) G_notify_on=$_v ;;
+		summary_time) G_summary_time=$_v ;;
 		esac
 	done <<EOF
 $(config_dump global)
@@ -230,6 +232,9 @@ global_validate() {
 		warn "config [global]: notify_email doit être une adresse e-mail"; _ge=1
 	fi
 	case $G_notify_on in failure | always) ;; *) warn "config [global]: notify_on doit valoir failure ou always"; _ge=1 ;; esac
+	if [ -n "$G_summary_time" ] && ! hhmm_ok "$G_summary_time"; then
+		warn "config [global]: summary_time doit être une heure HH:MM (ex. 08:00)"; _ge=1
+	fi
 	return "$_ge"
 }
 

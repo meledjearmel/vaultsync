@@ -475,9 +475,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                               "Reçoit un message à chaque alerte ; vide : aucune") +
                   forms.field("E-mail", forms.text("notify_email", v.get("notify_email", ""), 'type="email" placeholder="admin@example.com"'),
                               "Envoyé avec sendmail ou mail sur ce serveur ; vide : aucun") +
-                  forms.field("Prévenir", forms.select("notify_on", (("failure", "Seulement en cas d'échec"), ("always", "À chaque sauvegarde")), v.get("notify_on", "failure"))))
+                  forms.field("Prévenir", forms.select("notify_on", (("failure", "Seulement en cas d'échec"), ("always", "À chaque sauvegarde")), v.get("notify_on", "failure"))) +
+                  forms.field("Résumé quotidien à", forms.text("summary_time", v.get("summary_time", ""), 'type="time"'),
+                              "État de toutes les sauvegardes, retards compris, chaque jour à cette heure ; vide : aucun"))
         test = ('<form method="post" action="/notify-test" class="px-6 pb-6">%s<button class="%s">Envoyer une notification de test</button></form>'
-                % (self.csrf_field(sess), btn_class())) if v.get("notify_url") or v.get("notify_email") else ""
+                '<form method="post" action="/summary-send" class="px-6 pb-6">%s<button class="%s">Envoyer le résumé maintenant</button></form>'
+                % (self.csrf_field(sess), btn_class(), self.csrf_field(sess), btn_class())) if v.get("notify_url") or v.get("notify_email") else ""
         pw = 'type="password" required %s'
         password = (forms.field("Mot de passe actuel", forms.text("current", "", pw % 'autocomplete="current-password"')) +
                     forms.field("Nouveau mot de passe", forms.text("password", "", pw % 'minlength="12" autocomplete="new-password"'), "12 caractères minimum") +
@@ -490,8 +493,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             alert_box, box("Sauvegardes", "/settings", general, "Enregistrer"), box("Mot de passe", "/password", password, "Changer le mot de passe")), sess, 400 if error else 200)
 
     def alerts_save(self, sess, data):
-        rc, _, err = vs(["global", "put"], 60, {k: data.get(k, "").strip() for k in ("notify_url", "notify_email", "notify_on")})
+        rc, _, err = vs(["global", "put"], 60, {k: data.get(k, "").strip() for k in ("notify_url", "notify_email", "notify_on", "summary_time")})
         self.settings(sess, messages(err) if rc else "", "Alertes enregistrées.")
+
+    def summary_send(self, sess, data):
+        rc, out, err = vs(["summary", "--send"], 60)
+        self.settings(sess, messages(err) if rc else "", "Résumé envoyé : vérifie qu'il est bien arrivé.")
 
     def notify_test(self, sess, data):
         rc, out, err = vs(["notify-test"], 60)
@@ -609,7 +616,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_delete(sess, data, path.split("/")[1])
         handler = {"/job/save": self.job_save, "/dest/save": self.dest_save,
                    "/settings": self.settings_save, "/password": self.password_save,
-                   "/alerts": self.alerts_save, "/job/restore": self.restore_start, "/notify-test": self.notify_test}.get(path)
+                   "/alerts": self.alerts_save, "/job/restore": self.restore_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
         if handler:
             return handler(sess, data)
         self.send(404, "inconnu", "text/plain; charset=utf-8")

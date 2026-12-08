@@ -205,6 +205,28 @@ code 'adresse avec caractères spéciaux refusée' 3 vs check
 code 'notify_on invalide refusé' 3 sh -c 'printf "notify_on=parfois\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
 code 'e-mail invalide refusé' 3 sh -c 'printf "notify_url=\nnotify_email=-oX@y\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
 ok 'aucune commande exécutée' test ! -e /tmp/pirate
+# --- résumé quotidien ---
+conf
+printf '[global]\nnotify_url=http://127.0.0.1:%s/alerte\n' "$NPORT" | cat - "$VAULTSYNC_CONFIG" >"$TMP/c" && mv "$TMP/c" "$VAULTSYNC_CONFIG"
+chmod 600 "$VAULTSYNC_CONFIG"
+sed -i 's|^schedule=.*||' "$VAULTSYNC_CONFIG"; printf 'schedule=daily 02:00\n' >>"$VAULTSYNC_CONFIG"
+code 'run avant résumé' 0 vs run web
+code 'summary affiche' 0 vs summary
+ok 'résumé : tout va bien' grep -q 'tout va bien (1 sauvegarde' "$TMP/out"
+touch -d '3 days ago' "$VAULTSYNC_STATE_DIR/status/web"
+code 'summary retard' 0 vs summary
+ok 'résumé : retard signalé' grep -q 'web : EN RETARD' "$TMP/out"
+: >"$TMP/notif"
+code 'summary --send' 0 vs summary --send
+ok 'résumé reçu' grep -q 'vaultsync : résumé|vaultsync sur .* : 1 problème' "$TMP/notif"
+crontab -r 2>/dev/null
+code 'summary_time enregistré' 0 sh -c 'printf "summary_time=07:45\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+ok 'ligne cron du résumé' sh -c 'crontab -l | grep -q "^45 7 \* \* \* .*summary --send.*# vaultsync:summary$"'
+code 'summary_time déplacé' 0 sh -c 'printf "summary_time=21:05\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+ok 'une seule ligne, nouvelle heure' test "$(crontab -l | grep -c 'vaultsync:summary')" = 1 -a -n "$(crontab -l | grep '^5 21 ')"
+code 'summary_time invalide refusé' 3 sh -c 'printf "summary_time=25:00\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+code 'summary_time vidé' 0 sh -c 'printf "summary_time=\n" | "$1" "$2" global put' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+ok 'ligne cron retirée' sh -c '! crontab -l 2>/dev/null | grep -q vaultsync:summary'
 kill "$NSRV"
 
 printf '%s (réessais/hooks) : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"

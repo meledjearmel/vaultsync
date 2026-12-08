@@ -137,7 +137,9 @@ st, body = req("/alerts", {"notify_url": "https://ntfy.sh/a;touch /tmp/pirate", 
 check("alerte avec commande refusée", st == 400 and "pirate" not in conf(), body)
 st, body = req("/alerts", {"notify_url": "https://ntfy.sh/mon-sujet", "notify_email": "admin@example.com", "notify_on": "always"})
 check("alertes enregistrées", st == 200 and "notify_url=https://ntfy.sh/mon-sujet" in conf() and "notify_on=always" in conf(), body)
-check("bouton de test affiché", 'action="/notify-test"' in body)
+check("bouton de test affiché", 'action="/notify-test"' in body and 'action="/summary-send"' in body)
+st, body = req("/alerts", {"notify_url": "https://ntfy.sh/mon-sujet", "notify_email": "", "notify_on": "failure", "summary_time": "08:30"})
+check("heure du résumé enregistrée", st == 200 and "summary_time=08:30" in conf() and 'value="08:30"' in body, body)
 new = "nouveau-mot-de-passe"
 check("mot de passe actuel exigé", req("/password", {"current": "faux", "password": new, "again": new})[0] == 400)
 st, body = req("/password", {"current": PASSWORD, "password": new, "again": new})

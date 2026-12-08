@@ -56,7 +56,7 @@ sudo vaultsync web stop; sudo vaultsync web start   # seulement si tu utilises l
 
 Les fichiers sont remplacés d'un coup : un job lancé par cron pendant la mise à jour ne voit jamais un mélange de versions. La configuration, les logs et le crontab ne sont pas touchés.
 
-**Désinstallation** : `vaultsync uninstall` et `vaultsync web disable` (pour retirer les lignes cron), puis `sh install.sh --uninstall`.
+**Désinstallation** : `vaultsync uninstall`, `vaultsync web disable` et `echo summary_time= | vaultsync global put` (pour retirer les lignes cron), puis `sh install.sh --uninstall`.
 
 ### Qui doit lancer vaultsync ?
 
@@ -250,9 +250,12 @@ Le plus simple : **Réglages → Alertes** dans la page web, ou dans `[global]` 
 notify_url=https://ntfy.sh/mon-sujet-secret   ; ntfy, ou tout webhook qui accepte un POST de texte
 notify_email=admin@example.com                ; envoyé avec sendmail ou mail
 notify_on=failure                             ; ou always : aussi en cas de succès
+summary_time=08:00                            ; résumé quotidien (vide : aucun)
 ```
 
-`vaultsync notify-test` envoie un message de test. Le message est envoyé par vaultsync lui-même, avec curl, wget ou python3 (aucune commande n'est exécutée), pour tous les jobs. Avec ntfy, installe l'application sur ton téléphone et abonne-toi au même sujet, choisi difficile à deviner.
+`vaultsync notify-test` envoie un message de test.
+
+**Résumé quotidien** : avec `summary_time`, vaultsync envoie chaque jour l'état de toutes les sauvegardes. Une sauvegarde qui n'a pas tourné depuis trop longtemps y apparaît **en retard**, même sans échec : c'est ce qui révèle un cron arrêté ou une machine restée éteinte. La ligne cron (`# vaultsync:summary`) est ajoutée, déplacée ou retirée toute seule quand le réglage change. `vaultsync summary` affiche le résumé, `vaultsync summary --send` l'envoie tout de suite. Le message est envoyé par vaultsync lui-même, avec curl, wget ou python3 (aucune commande n'est exécutée), pour tous les jobs. Avec ntfy, installe l'application sur ton téléphone et abonne-toi au même sujet, choisi difficile à deviner.
 
 Pour un besoin plus particulier, chaque job peut aussi lancer sa propre commande :
 
@@ -424,6 +427,7 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `notify_url` | | adresse qui reçoit un POST à chaque alerte (ntfy, webhook) |
 | `notify_email` | | e-mail prévenu à chaque alerte |
 | `notify_on` | `failure` | `failure` ou `always` |
+| `summary_time` | | heure du résumé quotidien (`HH:MM`) |
 
 ### Clés d'un job
 
@@ -501,6 +505,7 @@ vaultsync [options] <commande> [arguments]
 | `check` | valide la configuration |
 | `restore list <job>` | points de restauration de chaque destination |
 | `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |
+| `summary [--send]` | résumé de toutes les sauvegardes ; `--send` l'envoie par les notifications |
 | `notify-test` | envoie une notification de test (`notify_url`, `notify_email`) |
 | `test-hook <job> [success\|failure]` | lance l'alerte du job avec des valeurs de test |
 | `deps [--check]` | vérifie les outils ; propose de les installer (`--check` : vérification seule) |
@@ -649,6 +654,7 @@ lib/vaultsync/
   deps.sh                   détection et installation des outils
   setup.sh                  assistant, clé SSH
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
+  summary.sh                résumé quotidien et sa ligne cron
   restore.sh                restauration (liste des points, téléchargement, extraction)
   edit.sh                   création et modification sans question (page web)
   web.sh                    page web : démarrage, comptes, page statique, boot

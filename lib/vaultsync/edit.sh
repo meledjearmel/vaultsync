@@ -8,7 +8,7 @@
 
 EDIT_JOB_KEYS='destinations source mode schedule retention_days delete exclude gpg gpg_recipient retries retry_delay retry_backoff job_timeout min_free_mb'
 EDIT_DEST_KEYS='protocol host user port smb_share tls_verify host_key encrypt gpg_recipient password domain'
-EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on'
+EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on summary_time'
 
 edit_read() { # clés_autorisées -> variables E_cle ; E_KEYS = clés reçues
 	E_KEYS=''
@@ -172,6 +172,8 @@ cmd_global() {
 			{ rm -f "$_blk"; die "$E_CONFIG" "réglages refusés : configuration inchangée"; }
 		rm -f "$_blk"
 		log INFO "réglages enregistrés"
+		global_load
+		summary_cron_refresh || warn "résumé quotidien : écriture du crontab impossible"
 		;;
 	*) die "$E_USAGE" "usage : $PROG global show|put" ;;
 	esac

@@ -279,12 +279,16 @@ notify_send() { # success|failure code durée [test]
 	if [ "$1" = success ]; then _ns="réussi"; else _ns="en échec (code $2)"; fi
 	_nt="vaultsync : $J_name $_ns sur $_nh"
 	[ "${4:-0}" = 1 ] && _nt="[test] $_nt"
-	_nm="$_nt
+	notify_deliver "$_nt" "vaultsync $J_name" "$1" "$_nt
 durée : $3 s
 log : $RUN_LOG"
+}
+
+notify_deliver() { # sujet titre tags message -> ntfy/webhook et e-mail réglés
+	_nt=$1 _nm=$4
 	_nrc=0
 	if [ -n "$G_notify_url" ]; then
-		if notify_post "$G_notify_url" "vaultsync $J_name" "$1" "$_nm" >/dev/null 2>>"${RUN_LOG:-/dev/null}"; then
+		if notify_post "$G_notify_url" "$2" "$3" "$_nm" >/dev/null 2>>"${RUN_LOG:-/dev/null}"; then
 			log INFO "notification envoyée ($G_notify_url)"
 		else
 			log WARN "notification : envoi vers $G_notify_url impossible"; _nrc=1
