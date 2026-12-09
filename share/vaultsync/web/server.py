@@ -121,6 +121,36 @@ def messages(err):
     return "\n".join(re.sub(r"^vaultsync\s?: (config \[[^]]*\]: )?", "", l) for l in err.splitlines() if l.strip())
 
 
+# Rôles : lecture < operateur (lancer, restaurer, activer) < admin (tout modifier)
+ROLES = {"lecture": 0, "operateur": 1, "admin": 2}
+ROLE_LABELS = (("lecture", "Lecture : consulter"), ("operateur", "Opérateur : + lancer, restaurer, activer"),
+               ("admin", "Admin : + modifier, comptes, réglages"))
+OPERATOR_ACTIONS = ("run", "dry-run", "enable", "disable")
+
+
+def accounts():
+    """[(utilisateur, rôle)] ; sans rôle (anciens comptes) : admin"""
+    out = []
+    try:
+        with open(PASSWD, encoding="utf-8") as f:
+            for line in f:
+                p = line.rstrip("\n").split(":")
+                if len(p) >= 2 and p[0]:
+                    out.append((p[0], p[2] if len(p) > 2 and p[2] in ROLES else "admin"))
+    except OSError:
+        pass
+    return out
+
+
+def role_of(user):
+    return dict(accounts()).get(user)
+
+
+def can(sess, need):
+    r = role_of(sess["user"]) if sess else None
+    return r is not None and ROLES[r] >= ROLES[need]
+
+
 def check_password(user, pw):
     found = None
     try:
@@ -128,7 +158,7 @@ def check_password(user, pw):
             for line in f:
                 u, _, h = line.rstrip("\n").partition(":")
                 if u == user:
-                    found = h
+                    found = h.split(":")[0]
     except OSError:
         pass
     algo, it, salt, digest = (found or "pbkdf2_sha256$600000$00$00").split("$")
@@ -177,10 +207,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             cur = urllib.parse.urlsplit(self.path).path
             cur = "/dests" if cur.startswith("/dest") else "/" if cur.startswith(("/job", "/log")) and cur != "/logs" or cur == "/action" else cur
             links = "".join('<a class="nav-link" href="%s"%s>%s%s</a>' % (href, ' aria-current="page"' if cur == href else "", icon(ic), label)
-                            for href, ic, label in (("/", "jobs", "Jobs"), ("/dests", "dests", "Destinations"), ("/logs", "logs", "Journal"), ("/settings", "settings", "Réglages")))
+                            for href, ic, label in (("/", "jobs", "Jobs"), ("/dests", "dests", "Destinations"), ("/logs", "logs", "Journal"),
+                                                    ("/settings", "settings", "Réglages")) + ((("/users", "settings", "Comptes"),) if can(sess, "admin") else ()))
             side = ('<aside class="side">%s<nav class="nav">%s</nav><form class="side-foot" method="post" action="/logout">%s'
                     '<span class="side-user">%s</span><button class="nav-link">%sDéconnexion</button></form></aside>'
-                    % (brand, links, self.csrf_field(sess), esc(sess["user"]), icon("logout")))
+                    % (brand, links, self.csrf_field(sess), esc("%s (%s)" % (sess["user"], role_of(sess["user"]))), icon("logout")))
         self.send(code,
                   '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">'
                   '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">'
@@ -236,6 +267,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sess = self.session()
         if not sess:
             return self.redirect("/login")
+        need = "admin" if url.path in ("/job/new", "/job/edit", "/dest/new", "/dest/edit", "/users") else \
+            "operateur" if url.path == "/job/restore" else "lecture"
+        if not can(sess, need):
+            return self.forbidden(sess)
+        if url.path == "/users":
+            return self.users_page(sess)
         if url.path == "/":
             return self.dashboard(sess)
         if url.path == "/job":
@@ -304,14 +341,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.page(title, '%s%s' % (
             '<div class="health"><div class="bar">%s</div><ul class="legend">%s</ul></div>' % (bar, legend) if js else "",
             card("Jobs", '<ul class="rows">%s</ul>' % (rows or '<li class="empty">Ajoute une destination, puis crée ta première sauvegarde.</li>'))), sess,
-                  actions_html='<a class="%s" href="/job/new">Nouvelle sauvegarde</a>' % btn_class("primary"))
+                  actions_html='<a class="%s" href="/job/new">Nouvelle sauvegarde</a>' % btn_class("primary") if can(sess, "admin") else "")
 
     def find_job(self, name):
         if not NAME_RE.match(name or ""):
             return None
         return next((j for j in jobs() if j["name"] == name), None)
 
+    def forbidden(self, sess):
+        self.log_message("accès refusé à %s pour %r", urllib.parse.urlsplit(self.path).path, sess["user"])
+        return self.page("Accès refusé", result_box(False, "Votre rôle (%s) ne permet pas cette action. Demandez à un admin." % role_of(sess["user"])), sess, 403)
+
     def action_button(self, sess, job, action, label, kind="secondary"):
+        if not can(sess, "operateur" if action in OPERATOR_ACTIONS else "admin"):
+            return ""
         return ('<form class="inline" method="post" action="/action">%s<input type="hidden" name="job" value="%s">'
                 '<input type="hidden" name="action" value="%s"><button class="%s">%s</button></form>'
                 % (self.csrf_field(sess), esc(job), esc(action), btn_class(kind), esc(label)))
@@ -340,10 +383,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                   % (self.targets_table(j), self.usage_card(name),
                      card("Exécutions récentes", '<ul class="rows scroll">%s</ul>' % (loglist or '<li class="empty">Aucune exécution pour le moment.</li>')),
                      card("Paramètres", '<dl class="params">%s</dl>' % params if params else pre(err)),
-                     card("Gestion", '<ul class="rows">%s</ul>' % manage, '<a class="link" href="/job/edit?name=%s">Modifier</a>' % esc(name))
-                     + self.delete_box(sess, "/job/delete", name, "Supprimer ce job", "Le job et sa tâche cron seront supprimés. Les sauvegardes déjà envoyées sont conservées.")),
+                     (card("Gestion", '<ul class="rows">%s</ul>' % manage, '<a class="link" href="/job/edit?name=%s">Modifier</a>' % esc(name))
+                      + self.delete_box(sess, "/job/delete", name, "Supprimer ce job", "Le job et sa tâche cron seront supprimés. Les sauvegardes déjà envoyées sont conservées.")) if can(sess, "admin") else ""),
                   sess, subtitle_html=summary,
-                  actions_html='<a class="%s" href="/job/restore?name=%s">Restaurer</a>' % (btn_class(), esc(name))
+                  actions_html=('<a class="%s" href="/job/restore?name=%s">Restaurer</a>' % (btn_class(), esc(name)) if can(sess, "operateur") else "")
                   + self.action_button(sess, name, "dry-run", "Simuler") + self.action_button(sess, name, "run", "Lancer maintenant", "primary"))
 
     # --- restauration : toujours dans un dossier neuf, rien n'est écrasé ---
@@ -438,12 +481,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          '<div><dt>Espace utilisé</dt><dd>%s</dd></div>'
                          '<div><dt>Empreinte</dt><dd><code>%s</code></dd></div></dl></section>' % (
                              esc(d["name"]), esc(d["name"]), esc(PROTOCOLS.get(d["protocol"], d["protocol"])), esc(d["server"]),
-                             self.dest_button(sess, d["name"]) + '<a class="%s" href="/dest/edit?name=%s">Modifier</a>' % (btn_class(), esc(d["name"])), jl or "aucun",
+                             self.dest_button(sess, d["name"]) + '<a class="%s" href="/dest/edit?name=%s">Modifier</a>' % (btn_class(), esc(d["name"])) if can(sess, "admin") else "", jl or "aucun",
                              badge("oui", "chiffrées") if d["encrypt"] == "gpg" else "non chiffrées",
                              (human_kb(used[d["name"]]) + (", libre : " + human_kb(free[d["name"]]) if d["name"] in free else "")) if d["name"] in used else "pas encore mesuré",
                              esc(d["fingerprint"])))
         self.page("Destinations", '<div class="grid-cards">%s</div>' % "".join(cards) if cards else card("", '<p class="empty">Aucune destination pour le moment.</p>'),
-                  sess, actions_html='<a class="%s" href="/dest/new">Nouvelle destination</a>' % btn_class("primary"))
+                  sess, actions_html='<a class="%s" href="/dest/new">Nouvelle destination</a>' % btn_class("primary") if can(sess, "admin") else "")
 
     # --- création, modification, suppression ---
     def delete_box(self, sess, action, name, label, text):
@@ -577,8 +620,69 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                        % (action, self.csrf_field(sess), body, btn_class("primary"), button))
         alert_box = box("Alertes", "/alerts", alerts, "Enregistrer")
         alert_box = alert_box[:alert_box.rindex("</div>")] + test + "</div>" if test else alert_box
-        self.page("Réglages", (result_box(False, error) if error else result_box(True, ok) if ok else "") + '<div class="grid-cards">%s%s%s</div>' % (
-            alert_box, box("Sauvegardes", "/settings", general, "Enregistrer"), box("Mot de passe", "/password", password, "Changer le mot de passe")), sess, 400 if error else 200)
+        pw_box = box("Mot de passe", "/password", password, "Changer le mot de passe")
+        boxes = alert_box + box("Sauvegardes", "/settings", general, "Enregistrer") + pw_box if can(sess, "admin") else pw_box
+        self.page("Réglages", (result_box(False, error) if error else result_box(True, ok) if ok else "") + '<div class="grid-cards">%s</div>' % boxes,
+                  sess, 400 if error else 200)
+
+    # --- comptes (admin) ---
+    def users_page(self, sess, error="", ok=""):
+        pw = 'type="password" minlength="12" autocomplete="new-password"'
+        rows = ""
+        for u, r in accounts():
+            me = u == sess["user"]
+            rows += ('<li class="row"><div class="min-w-0"><strong>%s</strong>%s</div>'
+                     '<form class="inline flex flex-wrap gap-2" method="post" action="/users/save">%s<input type="hidden" name="name" value="%s">%s%s'
+                     '<button class="%s">Enregistrer</button></form>%s</li>') % (
+                esc(u), ' <span class="sub">(vous)</span>' if me else "", self.csrf_field(sess), esc(u),
+                forms.select("role", ROLE_LABELS, r, 'aria-label="Rôle"'),
+                forms.text("password", "", pw + ' placeholder="nouveau mot de passe (facultatif)" aria-label="Nouveau mot de passe"'), btn_class(),
+                "" if me else '<form class="inline" method="post" action="/users/delete">%s<input type="hidden" name="name" value="%s"><button class="%s">Supprimer</button></form>'
+                % (self.csrf_field(sess), esc(u), btn_class("danger")))
+        add = ('<form class="stack p-6" method="post" action="/users/save">%s<input type="hidden" name="new" value="1">%s%s%s<div><button class="%s">Créer le compte</button></div></form>'
+               % (self.csrf_field(sess),
+                  forms.field("Identifiant", forms.text("name", "", 'required pattern="[A-Za-z0-9_][A-Za-z0-9_-]{0,63}" autocomplete="off"'), "Lettres, chiffres, _ et -"),
+                  forms.field("Rôle", forms.select("role", ROLE_LABELS, "lecture")),
+                  forms.field("Mot de passe", forms.text("password", "", pw + " required"), "12 caractères minimum ; à transmettre à la personne, qui pourra le changer dans Réglages"),
+                  btn_class("primary")))
+        self.page("Comptes", (result_box(False, error) if error else result_box(True, ok) if ok else "")
+                  + card("Comptes", '<ul class="rows">%s</ul>' % rows) + card("Nouveau compte", add), sess, 400 if error else 200)
+
+    def user_save(self, sess, data):
+        name, role, pw, new = data.get("name", ""), data.get("role", ""), data.get("password", ""), data.get("new") == "1"
+        if not NAME_RE.match(name) or role not in ROLES:
+            return self.users_page(sess, "Identifiant ou rôle invalide.")
+        exists = role_of(name) is not None
+        if new and exists:
+            return self.users_page(sess, "Le compte %s existe déjà." % name)
+        if not exists and not new:
+            return self.users_page(sess, "Compte inconnu.")
+        if pw or new:
+            if len(pw) < 12:
+                return self.users_page(sess, "Le mot de passe doit avoir 12 caractères minimum.")
+            rc, _, err = vs_raw(["web", "passwd", name, "--role", role], 60, {"input": "%s\n%s\n" % (pw, pw)})
+        else:
+            rc, _, err = vs(["web", "role", name, role], 60)
+        if rc:
+            return self.users_page(sess, messages(err))
+        self.log_message("compte %s (%s) enregistré par %r", name, role, sess["user"])
+        if name == sess["user"]:
+            with lock:  # la session courante reste ouverte
+                sess["pw"] = password_stamp(name)
+                sessions_save()
+            if role != "admin":
+                return self.redirect("/")
+        self.users_page(sess, "", "Compte %s enregistré." % name)
+
+    def user_delete(self, sess, data):
+        name = data.get("name", "")
+        if not NAME_RE.match(name) or name == sess["user"]:
+            return self.users_page(sess, "Vous ne pouvez pas supprimer votre propre compte.")
+        rc, _, err = vs(["-y", "web", "rm", name], 60)
+        if rc:
+            return self.users_page(sess, messages(err))
+        self.log_message("compte %s supprimé par %r", name, sess["user"])
+        self.users_page(sess, "", "Compte %s supprimé." % name)
 
     def alerts_save(self, sess, data):
         rc, _, err = vs(["global", "put"], 60, {k: data.get(k, "").strip() for k in ("notify_url", "notify_email", "notify_on", "summary_time")})
@@ -700,6 +804,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 sessions.pop(token_key(sess["token"]), None)
                 sessions_save()
             return self.redirect("/login", [("Set-Cookie", "vs_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
+        need = "lecture" if path == "/password" else "operateur" if path == "/job/restore" or (
+            path == "/action" and data.get("action") in OPERATOR_ACTIONS) else "admin"
+        if not can(sess, need):
+            return self.forbidden(sess)
+        if path == "/users/save":
+            return self.user_save(sess, data)
+        if path == "/users/delete":
+            return self.user_delete(sess, data)
         if path == "/action":
             return self.do_action(sess, data)
         if path == "/dest-test":

@@ -159,5 +159,69 @@ check("mot de passe changé", st == 200 and "Mot de passe changé" in body, body
 check("ancien mot de passe refusé", req("/login", {"user": USER, "password": PASSWORD})[0] == 401)
 check("nouveau mot de passe accepté", req("/login", {"user": USER, "password": new})[0] == 200)
 
+# --- comptes et rôles ---
+def session_of(user, pw):
+    """Connexion séparée : renvoie une fonction req pour ce compte."""
+    j = http.cookiejar.CookieJar()
+    o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(j), urllib.request.HTTPSHandler(context=ctx))
+    tok = [""]
+
+    def r(path, data=None):
+        body = urllib.parse.urlencode(dict(data, csrf=tok[0])).encode() if data is not None else None
+        try:
+            x = o.open(URL + path, body, timeout=120)
+        except urllib.error.HTTPError as e:
+            x = e
+        return x.status if hasattr(x, "status") else x.code, x.read().decode()
+    r("/login", {"user": user, "password": pw})
+    m = re.search(r'name="csrf" value="([^"]+)"', r("/")[1])
+    tok[0] = m.group(1) if m else ""
+    return r
+
+
+csrf = re.search(r'name="csrf" value="([^"]+)"', req("/")[1]).group(1)  # nouvelle session
+req("/dest/save", smb)
+check("job recréé pour les rôles", req("/job/save", job)[0] == 200 and "[docs]" in conf())
+st, body = req("/users")
+check("page des comptes (admin)", st == 200 and "%s (admin)" % USER in body and 'href="/users"' in body, body)
+check("compte trop court refusé", req("/users/save", {"new": "1", "name": "lea", "role": "lecture", "password": "court"})[0] == 400)
+st, body = req("/users/save", {"new": "1", "name": "lea", "role": "lecture", "password": "lecture-seule-12"})
+check("compte lecture créé", st == 200 and "Compte lea enregistré" in body, body)
+st, body = req("/users/save", {"new": "1", "name": "omar", "role": "operateur", "password": "operateur-1234"})
+check("compte opérateur créé", st == 200, body)
+check("doublon de compte refusé", req("/users/save", {"new": "1", "name": "lea", "role": "admin", "password": "lecture-seule-12"})[0] == 400)
+
+lea = session_of("lea", "lecture-seule-12")
+st, body = lea("/")
+check("lecture : tableau visible", st == 200 and "lea (lecture)" in body, body)
+check("lecture : pas de bouton Lancer ni Nouvelle sauvegarde", 'value="run"' not in body and 'href="/job/new"' not in body and 'href="/users"' not in body, body)
+check("lecture : édition refusée", lea("/job/edit?name=docs")[0] == 403)
+check("lecture : comptes refusés", lea("/users")[0] == 403)
+check("lecture : restauration refusée", lea("/job/restore?name=docs")[0] == 403)
+check("lecture : lancement refusé", lea("/action", {"job": "docs", "action": "run"})[0] == 403)
+before = conf()
+check("lecture : réglages refusés", lea("/settings", {"max_parallel": "3", "queue_timeout": "60", "log_retention_days": "10", "bwlimit": "0"})[0] == 403 and conf() == before)
+check("lecture : création de compte refusée", lea("/users/save", {"new": "1", "name": "pirate", "role": "admin", "password": "pirate-pirate-1"})[0] == 403)
+st, body = lea("/settings")
+check("lecture : réglages réduits au mot de passe", st == 200 and 'action="/password"' in body and 'action="/alerts"' not in body, body)
+
+omar = session_of("omar", "operateur-1234")
+st, body = omar("/job?name=docs")
+check("opérateur : boutons Lancer et Restaurer", 'value="run"' in body and "/job/restore?name=docs" in body and "/job/edit?name=docs" not in body, body)
+check("opérateur : simulation autorisée", omar("/action", {"job": "docs", "action": "dry-run"})[0] == 200)
+check("opérateur : désinstallation cron refusée", omar("/action", {"job": "docs", "action": "uninstall"})[0] == 403)
+check("opérateur : modification refusée", omar("/job/save", {"name": "docs", "source": "/etc"})[0] == 403)
+
+st, body = req("/users/save", {"name": "lea", "role": "operateur", "password": ""})
+check("rôle changé", st == 200 and "lea:" in open(CONF.rsplit("/", 1)[0] + "/web.passwd").read(), body)
+check("rôle changé : sessions de lea fermées", lea("/")[0] in (200, 303) and "lea (" not in lea("/")[1])
+st, body = req("/users/save", {"name": USER, "role": "lecture", "password": ""})
+check("dernier admin non rétrogradable", st == 400 and "seul admin" in body, body)
+st, body = req("/users/delete", {"name": USER})
+check("pas de suppression de soi-même", st == 400, body)
+st, body = req("/users/delete", {"name": "omar"})
+check("compte supprimé", st == 200 and "omar" not in [l.split(":")[0] for l in open(CONF.rsplit("/", 1)[0] + "/web.passwd")], body)
+check("compte supprimé : session fermée", "omar (" not in omar("/")[1])
+
 print("web (édition) : %d réussi(s), %d échec(s)" % (passed, failed))
 sys.exit(1 if failed else 0)

@@ -87,12 +87,29 @@ code 'enable job inconnu' 4 vs enable nope
 code 'web start sans compte -> 3' 3 vs web start
 printf 'court\ncorrect-horse-1\nautre-chose-xyz\ncorrect-horse-1\ncorrect-horse-1\n' >"$TMP/pw"
 "$SHELL_UNDER_TEST" "$SCRIPT" web passwd admin <"$TMP/pw" >"$TMP/out" 2>&1
-ok 'web passwd' grep -q 'compte admin enregistré' "$TMP/out"
+ok 'web passwd' grep -q 'compte admin (admin) enregistré' "$TMP/out"
 ok 'mot de passe trop court refusé' grep -q 'trop court' "$TMP/out"
 ok 'confirmation différente refusée' grep -q 'diffèrent' "$TMP/out"
 ok 'fichier des comptes en 600' sh -c 'ls -l "$1" | grep -q "^-rw-------"' _ "$TMP/cfg/web.passwd"
 ok 'mot de passe haché (PBKDF2)' grep -q '^admin:pbkdf2_sha256\$600000\$' "$TMP/cfg/web.passwd"
 ok 'mot de passe absent en clair' sh -c '! grep -rq correct-horse "$1" "$2"' _ "$TMP/cfg" "$TMP/log"
+ok 'premier compte : admin' grep -q '^admin:pbkdf2_sha256.*:admin$' "$TMP/cfg/web.passwd"
+# ancien format (sans rôle) : reste admin
+sed -i 's/:admin$//' "$TMP/cfg/web.passwd"
+code 'web users' 0 vs web users
+ok 'ancien compte sans rôle = admin' grep -qx 'admin admin' "$TMP/out"
+printf 'lecture-seule-12\nlecture-seule-12\n' | vs web passwd lea >"$TMP/out" 2>&1
+ok 'nouveau compte : lecture par défaut' grep -q 'compte lea (lecture)' "$TMP/out"
+code 'rôle inconnu refusé' 2 vs web role lea chef
+code 'rôle changé' 0 vs web role lea operateur
+vs web users >"$TMP/out"
+ok 'rôle opérateur enregistré' grep -qx 'lea operateur' "$TMP/out"
+code 'dernier admin non rétrogradable' 3 vs web role admin lecture
+code 'dernier admin non supprimable' 3 vs -y web rm admin
+code 'compte inconnu' 4 vs web role personne admin
+code 'compte supprimé' 0 vs -y web rm lea
+ok 'compte retiré du fichier' sh -c '! grep -q "^lea:" "$1"' _ "$TMP/cfg/web.passwd"
+ok 'hachage admin conservé' grep -q '^admin:pbkdf2_sha256' "$TMP/cfg/web.passwd"
 
 # --- serveur ---
 code 'web start' 0 vs web start

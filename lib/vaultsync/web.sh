@@ -5,7 +5,11 @@
 # --- Page web (SPEC §12) ---------------------------------------------------------------
 # web start|stop|status : serveur python3 (http.server) authentifié, écoute
 #   sur web_bind:web_port (jamais toutes les interfaces).
-# web passwd [user]     : crée ou change un compte (PBKDF2-SHA256, fichier 600).
+# web passwd [user] [--role R] : crée ou change un compte (PBKDF2-SHA256, fichier 600).
+# web users | role <user> <rôle> | rm <user> : comptes et rôles.
+#   Rôles : lecture (consulter), operateur (+ lancer, restaurer, activer),
+#   admin (+ modifier jobs, destinations, réglages, comptes). Ligne du fichier :
+#   utilisateur:hachage[:rôle] ; sans rôle (versions antérieures) : admin.
 # web static            : page HTML statique (repli sans python3), fichier 600,
 #   non servie sur le réseau (elle ne peut pas porter d'authentification).
 
@@ -54,12 +58,78 @@ web_running() { # affiche le PID du serveur s'il tourne
 	printf '%s\n' "$_wp"
 }
 
-web_passwd() { # [utilisateur]
+WEB_ROLES='lecture operateur admin'
+
+v_role() {
+	case " $WEB_ROLES " in *" $1 "*) [ -n "$1" ] && return 0 ;; esac
+	printf 'rôle attendu : lecture, operateur ou admin\n' >&2
+	return 1
+}
+
+web_users() { # -> utilisateur rôle
+	[ -f "$WEB_PASSWD" ] || return 0
+	awk -F: 'NF >= 2 && $1 != "" { print $1, ($3 == "" ? "admin" : $3) }' "$WEB_PASSWD"
+}
+
+web_role_of() { web_users | awk -v u="$1" '$1 == u { print $2 }'; }
+
+# Réécrit le compte : ligne remplacée (hachage vide : garder), ou retirée (rôle « - »)
+web_account_write() { # utilisateur hachage rôle
+	mkdir -p "$(dirname -- "$WEB_PASSWD")"
+	_tmp=$WEB_PASSWD.tmp.$$
+	{
+		[ -f "$WEB_PASSWD" ] && awk -F: -v u="$1" -v h="$2" -v r="$3" '
+			$1 == u { if (r != "-") print u ":" (h == "" ? $2 : h) ":" r; done = 1; next }
+			{ print }
+			END { if (!done && r != "-" && h != "") print u ":" h ":" r }' "$WEB_PASSWD"
+		[ -f "$WEB_PASSWD" ] || printf '%s:%s:%s\n' "$1" "$2" "$3"
+	} >"$_tmp" || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
+	{ chmod 600 "$_tmp" && mv -f "$_tmp" "$WEB_PASSWD"; } || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
+}
+
+# Il reste toujours au moins un admin
+web_last_admin() { # utilisateur -> 0 si c'est le seul admin
+	[ "$(web_role_of "$1")" = admin ] && [ "$(web_users | awk '$2 == "admin"' | wc -l)" -le 1 ]
+}
+
+web_role() { # utilisateur rôle
+	{ [ $# -eq 2 ] && v_name "$1" && v_role "$2"; } || die "$E_USAGE" "usage : $PROG web role <utilisateur> lecture|operateur|admin"
+	[ -n "$(web_role_of "$1")" ] || die "$E_NOJOB" "compte inconnu : $1"
+	[ "$2" = admin ] || ! web_last_admin "$1" || die "$E_CONFIG" "$1 est le seul admin : nommez d'abord un autre admin"
+	web_account_write "$1" '' "$2"
+	log INFO "web : compte $1 -> rôle $2"
+}
+
+web_rm() { # utilisateur
+	{ [ $# -eq 1 ] && v_name "$1"; } || die "$E_USAGE" "usage : $PROG web rm <utilisateur>"
+	[ -n "$(web_role_of "$1")" ] || die "$E_NOJOB" "compte inconnu : $1"
+	! web_last_admin "$1" || die "$E_CONFIG" "$1 est le seul admin : il ne peut pas être supprimé"
+	confirm "Supprimer le compte $1 (ses sessions sont fermées) ?" || exit "$E_GENERIC"
+	web_account_write "$1" '' -
+	log INFO "web : compte $1 supprimé"
+}
+
+web_passwd() { # [utilisateur] [--role rôle]
 	has_python || die "$E_DEPS" "python3 requis pour la page web (voir '$PROG deps')"
-	_wu=${1:-}
+	_wu=''; _wr=''
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--role) _wr=${2:-}; shift 2 || die "$E_USAGE" "--role exige une valeur" ;;
+		*) _wu=$1; shift ;;
+		esac
+	done
+	[ -z "$_wr" ] || v_role "$_wr" || exit "$E_USAGE"
 	[ -n "$_wu" ] || ask _wu "Identifiant" admin v_name
 	_p1=""; _p2=""
 	v_name "$_wu" || exit "$E_USAGE"
+	# rôle : celui donné, sinon celui du compte, sinon admin pour le premier compte
+	_cur=$(web_role_of "$_wu")
+	if [ -z "$_wr" ]; then
+		_wr=${_cur:-lecture}
+		[ -n "$(web_users)" ] || _wr=admin
+	elif [ "$_wr" != admin ] && web_last_admin "$_wu"; then
+		die "$E_CONFIG" "$_wu est le seul admin : nommez d'abord un autre admin"
+	fi
 	while :; do
 		ask_secret _p1 "Mot de passe pour $_wu (12 caractères minimum)"
 		if [ "${#_p1}" -lt 12 ]; then printf '  trop court\n' >&2; continue; fi
@@ -73,15 +143,9 @@ import hashlib, os, sys
 pw = sys.stdin.buffer.read(); salt = os.urandom(16); it = 600000
 print("pbkdf2_sha256$%d$%s$%s" % (it, salt.hex(), hashlib.pbkdf2_hmac("sha256", pw, salt, it).hex()))') ||
 		die "$E_GENERIC" "calcul du hachage impossible"
-	mkdir -p "$(dirname -- "$WEB_PASSWD")"
-	_tmp=$WEB_PASSWD.tmp.$$
-	{
-		[ -f "$WEB_PASSWD" ] && grep -v "^$_wu:" "$WEB_PASSWD"
-		printf '%s:%s\n' "$_wu" "$_h"
-	} >"$_tmp" || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
-	{ chmod 600 "$_tmp" && mv -f "$_tmp" "$WEB_PASSWD"; } || die "$E_GENERIC" "écriture de $WEB_PASSWD impossible"
-	log INFO "web : compte $_wu enregistré"
-	printf 'compte %s enregistré dans %s\n' "$_wu" "$WEB_PASSWD"
+	web_account_write "$_wu" "$_h" "$_wr"
+	log INFO "web : compte $_wu enregistré (rôle $_wr)"
+	printf 'compte %s (%s) enregistré dans %s\n' "$_wu" "$_wr" "$WEB_PASSWD"
 }
 
 # Adresse de la page : HTTPS dès qu'elle est ouverte au réseau
@@ -282,13 +346,16 @@ cmd_web() {
 			exit "$E_GENERIC"
 		fi
 		;;
-	passwd) web_passwd "${2:-}" ;;
+	passwd) shift; web_passwd "$@" ;;
+	users) web_users ;;
+	role) shift; web_role "$@" ;;
+	rm) shift; web_rm "$@" ;;
 	bind) web_bind "${2:-}" ;;
 	static)
 		config_require_valid
 		web_static
 		;;
-	*) die "$E_USAGE" "usage : $PROG web start|stop|status|enable|disable|bind <adresse>|passwd [user]|static" ;;
+	*) die "$E_USAGE" "usage : $PROG web start|stop|status|enable|disable|bind <adresse>|passwd [user] [--role R]|users|role <user> <rôle>|rm <user>|static" ;;
 	esac
 }
 

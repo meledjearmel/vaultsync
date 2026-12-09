@@ -560,7 +560,10 @@ vaultsync [options] <commande> [arguments]
 | `web bind <adresse>` | ouvre la page au réseau local, en HTTPS (`127.0.0.1` : cette machine seulement) |
 | `job put\|rm <job>`, `dest put <nom>`, `global show\|put` | création et modification sans question, lignes `cle=valeur` sur l'entrée standard (utilisées par la page web) |
 | `web enable\|disable` | relance automatique de la page web au démarrage |
-| `web passwd [user]` | crée ou change un compte de la page web |
+| `web passwd [user] [--role R]` | crée un compte de la page web ou change son mot de passe ; rôle `lecture`, `operateur` ou `admin` |
+| `web users` | liste les comptes et leur rôle |
+| `web role <user> <rôle>` | change le rôle d'un compte (le dernier admin reste admin) |
+| `web rm <user>` | supprime un compte et ferme ses sessions |
 | `web static` | génère la page HTML statique (sans python3) |
 
 | Option | Rôle |
@@ -648,6 +651,25 @@ Les serveurs de destination :
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/destinations-sombre.png">
   <img src="docs/images/destinations-clair.png" alt="Page Destinations : serveur, jobs liés, chiffrement et empreinte de chaque destination">
 </picture>
+
+**Plusieurs comptes** : un admin crée les comptes dans **Comptes** (menu de gauche), avec un rôle :
+
+| Rôle | Peut |
+|---|---|
+| `lecture` | consulter les jobs, destinations, logs et l'espace ; changer son propre mot de passe |
+| `operateur` | en plus : lancer, simuler, restaurer, activer ou suspendre un job |
+| `admin` | tout : créer, modifier et supprimer jobs et destinations, réglages, alertes, cron, comptes |
+
+Chaque permission est vérifiée par le serveur, pas seulement masquée dans la page. Il reste toujours au moins un admin. Changer le rôle ou le mot de passe d'un compte, ou le supprimer, ferme ses sessions ouvertes. En ligne de commande :
+
+```sh
+vaultsync web passwd lea --role operateur   # crée le compte (ou change son mot de passe)
+vaultsync web users                         # liste : compte rôle
+vaultsync web role lea lecture              # change le rôle
+vaultsync web rm lea                        # supprime le compte
+```
+
+Les comptes créés avant cette version restent admin.
 
 **Accès depuis un autre poste** : par défaut, la page n'écoute que sur la machine elle-même. Deux solutions :
 - **tunnel SSH** (recommandé, rien à ouvrir) : `ssh -L 8765:127.0.0.1:8765 serveur`, puis ouvre `http://127.0.0.1:8765/` sur ton poste ;
@@ -740,7 +762,7 @@ sh tests/lint.sh                         # shellcheck
 | `retry-tests` | reprises, délai maximal, hooks, pré-contrôles |
 | `protocol-tests` | SFTP, FTP, FTPS, SMB, restauration, dépendances |
 | `setup-tests` | assistant, clé SSH |
-| `web-tests` | comptes, serveur, scénario HTTP complet, création et modification en HTTPS, démarrage au boot, page statique |
+| `web-tests` | comptes et rôles (droits vérifiés côté serveur), serveur, scénario HTTP complet, création et modification en HTTPS, démarrage au boot, page statique |
 | `dest-tests` | destinations : validation, plusieurs destinations, secrets, clé d'hôte (vrai sshd), assistant |
 | `db-tests` | bases : exports MariaDB et PostgreSQL réels, échecs (mot de passe, base absente), restauration, édition |
 
