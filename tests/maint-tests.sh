@@ -114,5 +114,73 @@ if command -v git >/dev/null 2>&1; then
 	code 'origine inconnue expliquée' 3 "$P_SH" "$P_BIN" self-update --check
 fi
 
+# --- duplication d'un job ---
+export VAULTSYNC_CONFIG="$TMP/dup.conf"
+cat >"$VAULTSYNC_CONFIG" <<EOF
+[dest:nas]
+protocol=smb
+host=127.0.0.1
+user=tester
+smb_share=backup
+secrets_file=$TMP/conf/secrets/nas
+
+[dest:off]
+protocol=smb
+host=127.0.0.2
+user=tester
+smb_share=backup
+secrets_file=$TMP/conf/secrets/nas
+
+[docs]
+source=$TMP/src
+destinations=nas:/srv/docs,off:/web:archive
+mode=archive
+schedule=daily 03:00
+exclude=*.tmp
+
+[own]
+protocol=smb
+host=127.0.0.1
+user=tester
+smb_share=backup
+secrets_file=$TMP/conf/secrets/nas
+source=$TMP/src
+destination=sauvegardes/own
+mode=archive
+
+[base]
+db_type=mysql
+db_user=root
+db_secrets_file=$TMP/conf/secrets/db-base
+source=$TMP/dumps/base
+destinations=nas:/bases
+mode=archive
+EOF
+chmod 600 "$VAULTSYNC_CONFIG"
+printf 'password=db-secret\n' >"$TMP/conf/secrets/db-base"; chmod 600 "$TMP/conf/secrets/db-base"
+sec() { awk -v s="[$1]" '$0 == s { f = 1; next } /^\[/ { f = 0 } f' "$VAULTSYNC_CONFIG"; }
+code 'job copy' 0 vs job copy docs docs2
+ok 'copie : message' grep -q 'désactivé' "$TMP/out"
+sec docs2 >"$TMP/out"
+ok 'copie : dossiers changés, modes gardés' grep -qx 'destinations=nas:/srv/docs2,off:/web-docs2:archive' "$TMP/out"
+sec docs2 >"$TMP/out"
+ok 'copie : désactivée' grep -qx 'enabled=no' "$TMP/out"
+ok 'copie : réglages repris' grep -qx 'exclude=\*.tmp' "$TMP/out"
+ok 'copie : planification reprise' grep -qx 'schedule=daily 03:00' "$TMP/out"
+sec docs >"$TMP/out"
+ok 'copie : original intact' grep -qx 'destinations=nas:/srv/docs,off:/web:archive' "$TMP/out"
+code 'copie : configuration valide' 0 vs check
+code 'job copy : connexion propre' 0 vs job copy own own2
+sec own2 >"$TMP/out"
+ok 'copie : dossier propre changé' grep -qx 'destination=sauvegardes/own2' "$TMP/out"
+code 'job copy : base de données' 0 vs job copy base base2
+sec base2 >"$TMP/out"
+ok 'copie : dossier des exports propre' grep -qx "source=$TMP/dumps/base2" "$TMP/out"
+ok 'copie : secrets de la base copiés' grep -qx "db_secrets_file=$TMP/secrets/db-base2" "$TMP/out"
+ok 'copie : fichier de secrets en 600' sh -c 'ls -l "$1" | grep -q "^-rw-------"' _ "$TMP/secrets/db-base2"
+code 'job copy : nom déjà pris' 3 vs job copy docs own
+code 'job copy : job inconnu' 4 vs job copy absent x
+code 'job copy : nom invalide' 2 vs job copy docs '../x'
+
 printf '%s : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST (maintenance)" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

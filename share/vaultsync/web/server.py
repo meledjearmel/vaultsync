@@ -395,6 +395,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                      card("Exécutions récentes", '<ul class="rows scroll">%s</ul>' % (loglist or '<li class="empty">Aucune exécution pour le moment.</li>')),
                      card("Paramètres", '<dl class="params">%s</dl>' % params if params else pre(err)),
                      (card("Gestion", '<ul class="rows">%s</ul>' % manage, '<a class="link" href="/job/edit?name=%s">Modifier</a>' % esc(name))
+                      + self.copy_box(sess, name)
                       + self.delete_box(sess, "/job/delete", name, "Supprimer ce job", "Le job et sa tâche cron seront supprimés. Les sauvegardes déjà envoyées sont conservées.")) if can(sess, "admin") else ""),
                   sess, subtitle_html=summary,
                   actions_html=('<a class="%s" href="/job/restore?name=%s">Restaurer</a>' % (btn_class(), esc(name)) if can(sess, "operateur") else "")
@@ -543,6 +544,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return ('<details class="card"><summary class="card-head">%s</summary><form class="stack p-4" method="post" action="%s">%s'
                 '<input type="hidden" name="name" value="%s"><p>%s</p><button class="%s">Confirmer la suppression</button></form></details>'
                 % (esc(label), action, self.csrf_field(sess), esc(name), esc(text), btn_class("danger")))
+
+    def copy_box(self, sess, name):
+        return ('<details class="card"><summary class="card-head">Dupliquer ce job</summary><form class="stack p-4" method="post" action="/job/copy">%s'
+                '<input type="hidden" name="name" value="%s"><p>Mêmes réglages (destinations, mode, planification, exclusions, base de données), '
+                'dans un autre dossier. La copie est créée désactivée : vérifie sa source avant de l’activer.</p>%s<button class="%s">Dupliquer</button></form></details>'
+                % (self.csrf_field(sess), esc(name), forms.field("Nom du nouveau job", forms.text(
+                    "new_name", "", 'required pattern="[A-Za-z0-9_][A-Za-z0-9_-]{0,63}"')), btn_class()))
+
+    def job_copy(self, sess, data):
+        name, new = data.get("name", ""), data.get("new_name", "")
+        if not NAME_RE.match(name) or not NAME_RE.match(new):
+            return self.page("Copie refusée", result_box(False, "Nom invalide : lettres, chiffres, _ et - uniquement."), sess, 400)
+        rc, _, err = vs(["job", "copy", name, new], 60)
+        if rc != 0:
+            return self.page("Copie refusée", result_box(False, messages(err)), sess, 400)
+        self.log_message("job %s dupliqué en %s par %r", name, new, sess["user"])
+        self.redirect("/job/edit?name=" + new)
 
     def show_values(self, args):
         rc, out, err = vs(args, timeout=60)
@@ -905,7 +923,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_dest_test(sess, data)
         if path in ("/job/delete", "/dest/delete"):
             return self.do_delete(sess, data, path.split("/")[1])
-        handler = {"/job/save": self.job_save, "/dest/save": self.dest_save,
+        handler = {"/job/save": self.job_save, "/job/copy": self.job_copy, "/dest/save": self.dest_save,
                    "/settings": self.settings_save, "/password": self.password_save,
                    "/alerts": self.alerts_save, "/config/import": self.config_import, "/update": self.update, "/job/restore": self.restore_start, "/job/restore-db": self.restore_db_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
         if handler:

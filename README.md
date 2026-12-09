@@ -163,6 +163,7 @@ C'est tout. Pour être prévenu en cas d'échec, ajoute une alerte (voir [Recett
 | tester sans rien modifier | `vaultsync dry-run site-web` |
 | voir les paramètres (mots de passe masqués) | `vaultsync show site-web` |
 | modifier un job | `vaultsync setup site-web` (chaque réponse vide garde la valeur actuelle) |
+| créer un job semblable à un autre | `vaultsync job copy site-web site-web2` (voir ci-dessous) |
 | suspendre un job sans le supprimer | `vaultsync disable site-web` (puis `enable`) |
 | vérifier la configuration après l'avoir éditée | `vaultsync check` |
 | (re)installer toutes les tâches cron | `vaultsync install` |
@@ -171,6 +172,11 @@ C'est tout. Pour être prévenu en cas d'échec, ajoute une alerte (voir [Recett
 | plus de détails pendant l'exécution | `vaultsync -v run site-web` |
 | répondre « oui » automatiquement (scripts) | `vaultsync -y install` |
 | utiliser une autre configuration | `vaultsync -c /chemin/autre.conf list` |
+
+**Dupliquer un job.** `vaultsync job copy SOURCE NOUVEAU` (ou, sur la page web, « Dupliquer ce job » en bas de la page du job) crée un job avec les mêmes réglages : destinations et modes, planification, exclusions, rétention, réessais, base de données.
+- Le dossier sur chaque destination change, pour que les deux jobs n'écrivent jamais au même endroit : `backups/site-web` devient `backups/site-web2`, et un dossier qui ne porte pas le nom du job reçoit un suffixe (`/web` devient `/web-site-web2`).
+- Pour un job de bases de données, le dossier des exports change de la même façon, et le mot de passe de la base est recopié dans un fichier de secrets propre au nouveau job.
+- La copie est créée **désactivée** et sans tâche cron. Change sa source (`vaultsync setup site-web2` ou « Modifier »), puis `vaultsync enable site-web2` et `vaultsync install site-web2`.
 
 Le log d'un passage est indiqué par `status` (`last_log`). Le log général est `vaultsync.log` dans le dossier des logs.
 
@@ -597,6 +603,7 @@ vaultsync [options] <commande> [arguments]
 | `status [job]` | état général, ou détail d'un job |
 | `show <job>` | paramètres du job, secrets masqués |
 | `enable` / `disable <job>` | active ou suspend un job |
+| `job copy <job> <nouveau>` | duplique un job : mêmes réglages, autre dossier sur les destinations, créé désactivé |
 | `check` | valide la configuration |
 | `restore list <job>` | points de restauration de chaque destination |
 | `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |

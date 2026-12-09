@@ -126,6 +126,12 @@ for _ in range(30):
         break
 check("fichiers restaurés depuis la page", os.path.isdir(inner) and sorted(os.listdir(inner)) == sorted(os.listdir(SRC)))
 check("restauration visible dans les exécutions", "(restore)" in req("/job?name=docs")[1])
+check("bouton dupliquer", "Dupliquer ce job" in req("/job?name=docs")[1])
+st, body = req("/job/copy", {"name": "docs", "new_name": "docs2"})
+check("job dupliqué depuis la page", st == 200 and "[docs2]" in conf() and "enabled=no" in conf().split("[docs2]")[1], body)
+check("doublon de copie refusé", req("/job/copy", {"name": "docs", "new_name": "docs2"})[0] == 400)
+check("nom de copie invalide refusé", req("/job/copy", {"name": "docs", "new_name": "../x"})[0] == 400)
+req("/job/delete", {"name": "docs2"})
 st, body = req("/dest/delete", {"name": "partage"})
 check("destination utilisée conservée", st == 400 and "[dest:partage]" in conf(), body)
 st, body = req("/job/delete", {"name": "docs"})
@@ -234,6 +240,7 @@ check("opérateur : boutons Lancer et Restaurer", 'value="run"' in body and "/jo
 check("opérateur : simulation autorisée", omar("/action", {"job": "docs", "action": "dry-run"})[0] == 200)
 check("opérateur : test de restauration autorisé", omar("/action", {"job": "docs", "action": "verify"})[0] == 200)
 check("opérateur : désinstallation cron refusée", omar("/action", {"job": "docs", "action": "uninstall"})[0] == 403)
+check("opérateur : duplication refusée", omar("/job/copy", {"name": "docs", "new_name": "docs3"})[0] == 403 and "[docs3]" not in conf())
 check("opérateur : modification refusée", omar("/job/save", {"name": "docs", "source": "/etc"})[0] == 403)
 
 st, body = req("/users/save", {"name": "lea", "role": "operateur", "password": ""})

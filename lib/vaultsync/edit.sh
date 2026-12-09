@@ -47,9 +47,71 @@ cron_refresh() { # job [drop]
 	return "$_crc"
 }
 
+# Dossier du nouveau job : le dernier élément est remplacé s'il porte le nom
+# du job copié (backups/web -> backups/web2), sinon le nom est ajouté
+# (backups/site -> backups/site-web2) : deux jobs n'écrivent jamais au même endroit
+job_copy_path() { # chemin ancien nouveau
+	case $1 in
+	"$2") printf '%s' "$3" ;;
+	*/"$2") printf '%s%s' "${1%"$2"}" "$3" ;;
+	*) printf '%s-%s' "$1" "$3" ;;
+	esac
+}
+
+# job copy SOURCE NOUVEAU : mêmes réglages, autre dossier, créé désactivé
+job_copy() {
+	{ [ $# -eq 2 ] && valid_name "$1" && valid_name "$2"; } ||
+		die "$E_USAGE" "usage : $PROG job copy <job> <nouveau_job> (nom : lettres, chiffres, _ et -)"
+	edit_config_ready
+	job_load "$2" 2>/dev/null && die "$E_CONFIG" "le job $2 existe déjà"
+	job_load "$1" 2>/dev/null || die "$E_NOJOB" "job inconnu : $1"
+	J_name=$2
+	J_enabled=no
+	if [ -n "$J_destinations" ]; then
+		_nd=''
+		_tl=$(targets_of "$J_destinations") || die "$E_CONFIG" "destinations illisibles dans le job $1"
+		while IFS='	' read -r _tn _tp _tm; do
+			[ -n "$_tn" ] || continue
+			_nd="$_nd${_nd:+,}$_tn:$(job_copy_path "$_tp" "$1" "$2")${_tm:+:$_tm}"
+		done <<EOF
+$_tl
+EOF
+		J_destinations=$_nd
+	else
+		J_destination=$(job_copy_path "$J_destination" "$1" "$2")
+	fi
+	# les exports de bases vont dans la source : un dossier propre au nouveau job
+	[ -n "$J_db_type" ] && J_source=$(job_copy_path "$J_source" "$1" "$2")
+	_osf=$J_db_secrets_file _nsf=''
+	if [ -n "$_osf" ]; then
+		[ -r "$_osf" ] || die "$E_CONFIG" "fichier de secrets de la base illisible : $_osf"
+		_nsf=$(secrets_default "db-$2")
+		J_db_secrets_file=$_nsf
+	fi
+	_blk=$(mktemp) || die "$E_GENERIC" "mktemp impossible"
+	job_block >"$_blk"
+	config_put_job "$_blk" || { rm -f "$_blk"; die "$E_CONFIG" "copie refusée : configuration inchangée"; }
+	rm -f "$_blk"
+	if [ -n "$_nsf" ]; then
+		mkdir -p "$(dirname -- "$_nsf")"
+		(umask 077 && cp -- "$_osf" "$_nsf")
+		chmod 600 "$_nsf"
+	fi
+	log INFO "job $2 créé par copie de $1 (désactivé)"
+	printf 'job %s créé à partir de %s, désactivé.\n' "$2" "$1"
+	if [ -n "$J_destinations" ]; then
+		printf '  destinations : %s\n' "$J_destinations"
+	else
+		printf '  dossier      : %s\n' "$J_destination"
+	fi
+	printf '  source       : %s\n' "$J_source"
+	printf 'Vérifiez la source et le dossier, puis : %s enable %s\n' "$PROG" "$2"
+}
+
 cmd_job() {
 	_sub=${1:-}
 	[ $# -gt 0 ] && shift
+	if [ "$_sub" = copy ]; then job_copy "$@"; return; fi
 	_create=0
 	if [ "${1:-}" = --new ]; then _create=1; shift; fi
 	{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG job put [--new] <job> | job rm <job> (nom : lettres, chiffres, _ et -)"

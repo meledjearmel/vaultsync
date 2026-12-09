@@ -126,6 +126,7 @@ Commandes :
   web passwd [user]     crée ou change un compte de la page web
   web static            génère la page HTML statique (repli sans python3)
   job rm <job>          supprime un job et sa tâche cron
+  job copy <job> <nouveau>  duplique un job (mêmes réglages, autre dossier, désactivé)
   enable|disable <job>  active ou désactive un job
   show <job>            affiche les paramètres du job (secrets masqués)
 
