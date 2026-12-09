@@ -110,21 +110,26 @@ db_dump_one() { # base fichier_final
 	log INFO "base $1 exportée : $2 ($(du -k "$J_source/$2" | cut -f1) Ko)"
 }
 
-db_dump_all() {
-	log INFO "export des bases ($J_db_type${J_db_host:+ sur $J_db_host}) vers $J_source"
+db_tools() { # -> DB_CLIENT, DB_DUMP, DB_EXT
 	if [ "$J_db_type" = mysql ]; then
+		DB_EXT=.sql.gz
 		DB_CLIENT=$(db_tool mysql mariadb) && DB_DUMP=$(db_tool mysqldump mariadb-dump) || {
 			log ERROR "dépendance manquante : client MariaDB/MySQL (apt install mariadb-client)"
 			return "$E_DEPS"
 		}
-		_ext=.sql.gz
 	else
+		DB_EXT=.dump
 		DB_CLIENT=$(db_tool psql) && DB_DUMP=$(db_tool pg_dump) || {
 			log ERROR "dépendance manquante : client PostgreSQL (apt install postgresql-client)"
 			return "$E_DEPS"
 		}
-		_ext=.dump
 	fi
+}
+
+db_dump_all() {
+	log INFO "export des bases ($J_db_type${J_db_host:+ sur $J_db_host}) vers $J_source"
+	db_tools || return
+	_ext=$DB_EXT
 	mkdir -p "$J_source" && chmod 700 "$J_source" || { log ERROR "dossier des exports impossible à créer : $J_source"; return "$E_PRECHECK"; }
 	db_prepare || return
 	if [ "${J_db_names:-all}" = all ]; then
@@ -164,3 +169,99 @@ db_dump_all() {
 }
 
 db_cleanup() { [ -n "${DB_WORK:-}" ] && rm -rf "$DB_WORK"; DB_WORK=''; }
+
+# --- Restauration d'une base, toujours dans une base NEUVE ----------------------
+# restore-db <job> <destination|-> <point> <base> [nouvelle_base]
+# La base en service n'est jamais touchée : l'export est importé dans une
+# nouvelle base (par défaut BASE_restauree_AAAAMMJJ_HHMM), qui ne doit pas exister.
+
+db_exists() { # base -> 0 si elle existe
+	if [ "$J_db_type" = mysql ]; then
+		[ -n "$(db_run "$DB_CLIENT" -N -B -e "SHOW DATABASES LIKE '$1'")" ]
+	else
+		[ "$(db_run "$DB_CLIENT" -X -A -t -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$1'")" = 1 ]
+	fi
+}
+
+db_drop_new() { # base : retire une base créée par une restauration ratée
+	if [ "$J_db_type" = mysql ]; then
+		db_run "$DB_CLIENT" -e "DROP DATABASE \`$1\`" 2>/dev/null
+	else
+		db_run "$DB_CLIENT" -X -q -d postgres -c "DROP DATABASE \"$1\"" 2>/dev/null
+	fi
+}
+
+db_import() { # fichier_export nouvelle_base
+	if [ "$J_db_type" = mysql ]; then
+		# l'export recrée sa base d'origine (CREATE DATABASE, USE) : ces lignes
+		# d'en-tête sont retirées, et refus s'il en reste une
+		gzip -dc "$1" | sed -e '1,/^USE `/{/^CREATE DATABASE /d;/^USE `/d;}' >"$DB_WORK/import.sql" || {
+			log ERROR "export illisible (gzip)"; return "$E_TRANSFER"
+		}
+		if grep -q -e '^USE `' -e '^CREATE DATABASE ' "$DB_WORK/import.sql"; then
+			log ERROR "export inattendu (plusieurs bases) : import refusé pour ne pas toucher la base en service"
+			return "$E_PRECHECK"
+		fi
+		db_run "$DB_CLIENT" -e "CREATE DATABASE \`$2\`" 2>"$DB_WORK/err" &&
+			db_run "$DB_CLIENT" "$2" <"$DB_WORK/import.sql" 2>>"$DB_WORK/err"
+	else
+		db_run "$DB_CLIENT" -X -q -d postgres -c "CREATE DATABASE \"$2\"" 2>"$DB_WORK/err" &&
+			db_run "$(db_tool pg_restore)" --no-owner --no-acl -d "$2" <"$1" 2>>"$DB_WORK/err"
+	fi
+}
+
+cmd_restore_db() {
+	[ $# -ge 4 ] && [ $# -le 5 ] ||
+		die "$E_USAGE" "usage : $PROG restore-db <job> <destination|-> <point> <base> [nouvelle_base]"
+	_job=$1 _rd=$2 _pt=$3 _db=$4 _new=${5:-${4}_restauree_$(date '+%Y%m%d_%H%M')}
+	config_require_job "$_job"
+	job_load "$_job"
+	[ -n "$J_db_type" ] || die "$E_CONFIG" "le job $_job n'exporte pas de base (db_type)"
+	for _n in "$_db" "$_new"; do
+		case $_n in '' | *[!A-Za-z0-9_]*) die "$E_USAGE" "nom de base invalide : $_n (lettres, chiffres et _)" ;; esac
+	done
+	[ "${#_new}" -le 63 ] || die "$E_USAGE" "nom de base trop long : $_new"
+	[ "$_new" != "$_db" ] || die "$E_USAGE" "la restauration va dans une base neuve : choisissez un autre nom que $_db"
+	case $_pt in
+	current | full/[0-9]*-[0-9]* | archives/*.tar.gz | archives/*.tar.gz.gpg) ;;
+	*) die "$E_USAGE" "point invalide : $_pt (voir '$PROG restore list $_job')" ;;
+	esac
+	case $_pt in *..* | */*/* | *[!A-Za-z0-9_./-]*) die "$E_USAGE" "point invalide : $_pt" ;; esac
+	_rp=$(restore_targets | awk -F'\t' -v d="$_rd" '$1 == d { print $2; exit }')
+	[ -n "$_rp" ] || die "$E_USAGE" "destination inconnue pour $_job : $_rd"
+	ensure_dirs
+	CUR_JOB=$_job
+	mkdir -p "$LOG_DIR/jobs/$_job"
+	RUN_LOG=$LOG_DIR/jobs/$_job/$(date '+%Y%m%d-%H%M%S')-$$.restore.log
+	restore_apply "$_job" "$_rd" "$_rp" || die "$E_CONFIG" "destination $_rd introuvable"
+	trap cleanup EXIT
+	db_tools || exit
+	db_prepare || exit
+	if db_exists "$_new"; then die "$E_PRECHECK" "la base $_new existe déjà : choisissez un autre nom"; fi
+	restore_open
+	log INFO "restauration de la base $_db ($_pt, ${_rd#-}) dans la nouvelle base $_new"
+	restore_points >"$WORK_DIR/points"
+	grep -qx -- "$_pt" "$WORK_DIR/points" || die "$E_USAGE" "point introuvable sur la destination : $_pt"
+	case $_pt in
+	archives/*)
+		mkdir -p "$WORK_DIR/x"
+		restore_archive "$_pt" "$WORK_DIR/x" || exit
+		_f=$WORK_DIR/x/$(basename -- "$J_source")/$_db$DB_EXT
+		;;
+	*)
+		restore_get_file "$_pt/$_db$DB_EXT" "$WORK_DIR" >>"$RUN_LOG" 2>&1
+		_f=$WORK_DIR/$_db$DB_EXT
+		;;
+	esac
+	[ -s "$_f" ] || die "$E_PRECHECK" "la base $_db n'est pas dans cette sauvegarde ($_pt)"
+	db_import "$_f" "$_new"
+	_irc=$?
+	if [ "$_irc" -eq 0 ]; then
+		log INFO "base restaurée : $_new (la base $_db n'a pas été modifiée)"
+		printf 'base %s restaurée dans %s\n' "$_db" "$_new"
+		return 0
+	fi
+	log ERROR "import en échec : $(head -n 5 "$DB_WORK/err" | tr '\n' ' ')"
+	db_drop_new "$_new"
+	die "$_irc" "restauration de la base en échec (la base $_new est retirée), voir $RUN_LOG"
+}

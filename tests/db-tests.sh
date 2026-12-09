@@ -131,6 +131,24 @@ ok 'shop conservé' test -s "$TMP/my/shop.sql.gz"
 check 'test de restauration de la base' 0 vs verify shop
 contains 'export relu' 'shop : OK - 1 fichier(s) relu(s)'
 
+# --- restauration d'une base dans une base neuve ---
+my -e 'DROP DATABASE IF EXISTS shop_r'
+my -e "UPDATE shop.items SET label='modifie' WHERE id=42"
+check 'restore-db mysql' 0 vs restore-db shop - current shop shop_r
+contains 'nom de la base restaurée' 'base shop restaurée dans shop_r'
+ok 'données restaurées' test "$(my -e 'SELECT label FROM shop_r.items WHERE id=42')" = velo
+ok 'base en service intacte' test "$(my -e 'SELECT label FROM shop.items WHERE id=42')" = modifie
+my -e "UPDATE shop.items SET label='velo' WHERE id=42"
+check 'base cible existante refusée' 8 vs restore-db shop - current shop shop_r
+contains 'existe déjà' 'existe déjà'
+check 'même nom que l origine refusé' 2 vs restore-db shop - current shop shop
+check 'nom de base invalide refusé' 2 vs restore-db shop - current 'shop;x' y
+check 'base absente de la sauvegarde' 8 vs restore-db shop - current inconnue inconnue_r
+ok 'aucune base créée pour rien' test -z "$(my -e "SHOW DATABASES LIKE 'inconnue_r'")"
+check 'nom par défaut daté' 0 vs restore-db shop - current shop
+ok 'base datée créée' sh -c 'mysql --defaults-extra-file="$1" -N -B -e "SHOW DATABASES" | grep -q "^shop_restauree_[0-9]\{8\}_[0-9]\{4\}$"' _ "$TMP/my.cnf"
+for _d in $(my -e 'SHOW DATABASES' | grep '^shop_r'); do my -e "DROP DATABASE $_d"; done
+
 # --- PostgreSQL ---
 conf <<EOF
 [pg]
@@ -154,6 +172,12 @@ _n=$(PGPASSWORD=testpass psql -X -A -t -h 127.0.0.1 -U tester -d postgres -c "SE
 PGPASSWORD=testpass createdb -h 127.0.0.1 -U tester app_r
 PGPASSWORD=testpass pg_restore -h 127.0.0.1 -U tester -d app_r "$TMP/pg/app.dump"
 ok 'pg_restore dans une nouvelle base' test "$(PGPASSWORD=testpass psql -X -A -t -h 127.0.0.1 -U tester -d app_r -c 'SELECT txt FROM notes WHERE id=7')" = bonjour
+pgq() { PGPASSWORD=testpass psql -X -A -t -h 127.0.0.1 -U tester "$@"; }
+[ "$(pgq -d postgres -c "SELECT count(*) FROM pg_database WHERE datname='app_r2'")" = 1 ] && PGPASSWORD=testpass dropdb -h 127.0.0.1 -U tester app_r2
+_pt=$(vs restore list pg | cut -f2 | grep '^archives/' | head -n 1)
+check 'restore-db postgres depuis une archive' 0 vs restore-db pg - "$_pt" app app_r2
+ok 'données postgres restaurées' test "$(pgq -d app_r2 -c 'SELECT txt FROM notes WHERE id=7')" = bonjour
+check 'job sans base refusé' 3 sh -c 'printf "[x]\nprotocol=ssh\nhost=b\nuser=bk\nsource=/tmp\ndestination=/tmp/x\n" >>"$VAULTSYNC_CONFIG"; "$1" "$2" restore-db x - current a b' _ "$SHELL_UNDER_TEST" "$SCRIPT"
 
 # --- édition (page web) : mot de passe rangé à part ---
 conf </dev/null

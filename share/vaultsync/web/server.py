@@ -413,8 +413,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = (forms.field("Sauvegarde à restaurer", '<div class="stack">%s</div>' % rows) +
                 forms.field("Dossier de restauration", forms.text("dir", "", 'pattern="/.*" placeholder="vide : un dossier neuf dans le dossier d\'état"'),
                             "Doit être neuf ou vide : rien n'est écrasé. Compare ensuite, puis recopie ce dont tu as besoin."))
+        hidden = self.csrf_field(sess) + '<input type="hidden" name="name" value="%s">' % esc(name)
+        dbform = ""
+        jv = self.show_values(["show", name]) or {}
+        if jv.get("db_type"):
+            names = jv.get("db_names", "") if jv.get("db_names", "all") != "all" else ""
+            dbbody = (forms.field("Sauvegarde à utiliser", '<div class="stack">%s</div>' % rows) +
+                      forms.field("Base à restaurer", forms.text("base", "", 'required pattern="[A-Za-z0-9_]{1,63}" autocomplete="off"'),
+                                  "Nom de la base d'origine" + (" : " + names if names else "")) +
+                      forms.field("Nouvelle base", forms.text("new", "", 'pattern="[A-Za-z0-9_]{1,63}" placeholder="vide : base_restauree_date"'),
+                                  "Toujours une base neuve, qui ne doit pas exister : la base en service n'est jamais modifiée."))
+            dbform = "<h2>Restaurer une base de données</h2>" + forms.form("/job/restore-db", hidden, dbbody, "Restaurer la base", "/job?name=" + name)
         self.page("Restaurer " + name, (result_box(False, error) if error else "") +
-                  forms.form("/job/restore", self.csrf_field(sess) + '<input type="hidden" name="name" value="%s">' % esc(name), body, "Restaurer", "/job?name=" + name), sess, 400 if error else 200)
+                  forms.form("/job/restore", hidden, body, "Restaurer les fichiers", "/job?name=" + name) + dbform, sess, 400 if error else 200)
+
+    def restore_db_start(self, sess, data):
+        name, (dest, _, point) = data.get("name", ""), data.get("point", "").partition("|")
+        base, new = data.get("base", "").strip(), data.get("new", "").strip()
+        if not self.find_job(name):
+            return self.page("Job inconnu", result_box(False, "Ce job n'existe pas."), sess, 404)
+        if not re.fullmatch(r"-|[A-Za-z0-9_-]{1,64}", dest) or not re.fullmatch(r"[A-Za-z0-9_./-]{1,200}", point) or ".." in point:
+            return self.restore_page(sess, name, "Choisis une sauvegarde dans la liste.")
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,63}", base) or (new and not re.fullmatch(r"[A-Za-z0-9_]{1,63}", new)):
+            return self.restore_page(sess, name, "Noms de base : lettres, chiffres et _ uniquement.")
+        if new == base:
+            return self.restore_page(sess, name, "La restauration va dans une base neuve : choisis un autre nom que la base d'origine.")
+        self.log_message("restauration de la base %s du job %s (%s %s) par %r", base, name, dest, point, sess["user"])
+        subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG, "restore-db", name, dest, point, base] + ([new] if new else []),
+                         stdin=subprocess.DEVNULL, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.page("Restauration de la base lancée", result_box(True, "La base %s est importée en arrière-plan dans une nouvelle base. Le résultat et son nom "
+                                                               "apparaissent dans « Exécutions récentes » (fichier .restore)." % base)
+                  + "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job"), sess)
 
     def restore_start(self, sess, data):
         name, (dest, _, point), target = data.get("name", ""), data.get("point", "").partition("|"), data.get("dir", "").strip()
@@ -821,7 +850,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 sessions.pop(token_key(sess["token"]), None)
                 sessions_save()
             return self.redirect("/login", [("Set-Cookie", "vs_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
-        need = "lecture" if path == "/password" else "operateur" if path == "/job/restore" or (
+        need = "lecture" if path == "/password" else "operateur" if path in ("/job/restore", "/job/restore-db") or (
             path == "/action" and data.get("action") in OPERATOR_ACTIONS) else "admin"
         if not can(sess, need):
             return self.forbidden(sess)
@@ -837,7 +866,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_delete(sess, data, path.split("/")[1])
         handler = {"/job/save": self.job_save, "/dest/save": self.dest_save,
                    "/settings": self.settings_save, "/password": self.password_save,
-                   "/alerts": self.alerts_save, "/job/restore": self.restore_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
+                   "/alerts": self.alerts_save, "/job/restore": self.restore_start, "/job/restore-db": self.restore_db_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
         if handler:
             return handler(sess, data)
         self.send(404, "inconnu", "text/plain; charset=utf-8")

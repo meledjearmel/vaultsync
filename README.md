@@ -390,10 +390,22 @@ db_names=all                  ; ou : boutique, blog
 - **Si une seule base échoue** (connexion, base absente, disque plein), la sauvegarde est annulée et signalée en échec. Les exports précédents et la copie distante restent intacts.
 - Une base retirée de la liste voit son export local supprimé. Les copies déjà envoyées suivent la rétention habituelle.
 
-Le reste ne change pas : modes, chiffrement gpg, rétention, plusieurs destinations, alertes. Pour remettre une base en place, restaure d'abord le fichier (voir ci-dessous), puis :
+Le reste ne change pas : modes, chiffrement gpg, rétention, plusieurs destinations, alertes.
+
+**Restaurer une base** : sur la page du job, **Restaurer → Restaurer une base de données**. Choisis la sauvegarde, le nom de la base d'origine, et éventuellement le nom de la nouvelle base. En ligne de commande :
 
 ```sh
-gunzip -c boutique.sql.gz | mysql                 # MariaDB/MySQL : recrée la base « boutique »
+vaultsync restore list bases                                        # sauvegardes disponibles
+vaultsync restore-db bases nas current boutique                     # -> boutique_restauree_20261209_1030
+vaultsync restore-db bases nas archives/bases-20261208-013000.tar.gz boutique boutique_hier
+```
+
+La restauration va **toujours dans une base neuve**, qui ne doit pas exister : la base en service n'est jamais modifiée. Compare, puis bascule toi-même (renommage, ou copie des tables utiles). Si l'import échoue, la base neuve est retirée. Le déroulement est dans le log `*.restore.log` du job.
+
+À la main, sans vaultsync :
+
+```sh
+gunzip -c boutique.sql.gz | mysql                 # MariaDB/MySQL : recrée la base « boutique » (écrase !)
 createdb app && pg_restore -d app app.dump        # PostgreSQL (sous le compte postgres)
 ```
 
@@ -567,6 +579,7 @@ vaultsync [options] <commande> [arguments]
 | `check` | valide la configuration |
 | `restore list <job>` | points de restauration de chaque destination |
 | `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |
+| `restore-db <job> <dest\|-> <point> <base> [nouvelle]` | importe une base sauvegardée dans une base neuve (jamais par-dessus la base en service) |
 | `verify [--send] [job]` | test de restauration : relit des fichiers de la dernière sauvegarde et les compare aux originaux (code 9 si une sauvegarde est illisible ; `--send` : alerte en cas d'échec) |
 | `usage [--porcelain] [job]` | espace occupé par chaque sauvegarde sur chaque destination, place libre, évolution sur 7 jours |
 | `catchup` | lance une fois chaque job installé dont l'horaire prévu est passé sans exécution |

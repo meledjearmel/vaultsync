@@ -104,6 +104,8 @@ Commandes :
   restore list <job>    points de restauration (copies, archives) de chaque destination
   restore <job> <dest> <point> [dossier]
                         restaure dans un dossier neuf (rien n'est écrasé)
+  restore-db <job> <dest> <point> <base> [nouvelle_base]
+                        importe une base sauvegardée dans une base neuve
   usage [--porcelain] [job]
                         espace occupé sur chaque destination, évolution sur 7 jours
   verify [--send] [job] test de restauration : relit des fichiers de chaque sauvegarde
@@ -182,6 +184,7 @@ main() {
 	catchup) cmd_catchup "$@" ;;
 	usage) cmd_usage "$@" ;;
 	verify) cmd_verify "$@" ;;
+	restore-db) cmd_restore_db "$@" ;;
 	web) cmd_web "$@" ;;
 	enable | disable)
 		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"
