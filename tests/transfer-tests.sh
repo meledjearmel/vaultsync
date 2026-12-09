@@ -195,7 +195,7 @@ mkdir -p "$TMP/bin"
 printf '#!/bin/sh\n/usr/bin/tar "$@" || exit\ncase $* in *czf*) echo "tar: x: file changed as we read it" >&2; exit 1 ;; esac\n' >"$TMP/bin/tar"; chmod +x "$TMP/bin/tar"
 code 'archive : fichier modifié pendant la lecture' 0 env PATH="$TMP/bin:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run web
 mkdir -p "$TMP/partage"; chmod 755 "$TMP/partage"
-printf 'smb\no\n/mnt\nn\no\nn\n' | VAULTSYNC_CONFIG=$TMP/partage/vs.conf vs dest add zz >/dev/null 2>&1
+printf 'smb\n2\n/mnt\nn\no\nn\n' | VAULTSYNC_CONFIG=$TMP/partage/vs.conf vs dest add zz >/dev/null 2>&1
 ok 'droits du dossier de configuration inchangés' test "$(stat -c %a "$TMP/partage")" = 755
 ok 'destination écrite' test -s "$TMP/partage/vs.conf"
 

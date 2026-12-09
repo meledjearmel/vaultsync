@@ -46,6 +46,11 @@ cp "$SRC"/lib/vaultsync/*.sh "$LIB.new/"
 cp "$SRC"/lib/vaultsync/engines/*.sh "$LIB.new/engines/"
 cp "$SRC"/share/vaultsync/web/*.py "$SRC/share/vaultsync/web/style.css" "$SHARE.new/web/"
 cp "$SRC/vaultsync.conf.example" "$SHARE.new/"
+# origine git (pour « vaultsync self-update ») : dossier<TAB>commit installé
+if [ -d "$SRC/.git" ] && command -v git >/dev/null 2>&1; then
+	_rev=$(git -c safe.directory="$SRC" -C "$SRC" rev-parse --short HEAD 2>/dev/null) || _rev=''
+	printf '%s\t%s\n' "$SRC" "$_rev" >"$SHARE.new/source"
+fi
 chmod -R u=rwX,go=rX "$LIB.new" "$SHARE.new"
 cp "$SRC/bin/vaultsync" "$BIN.new"
 chmod 755 "$BIN.new"

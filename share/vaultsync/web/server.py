@@ -1,5 +1,5 @@
 # vaultsync-web : serveur de consultation et de pilotage (lancé par vaultsync web start)
-import hashlib, hmac, http.server, json, os, re, secrets, socket, ssl, subprocess, sys, threading, time, urllib.parse
+import hashlib, hmac, http.server, json, os, re, secrets, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 
 # python3 -I ignore le dossier du script : modules voisins chargés explicitement
 sys.dont_write_bytecode = True
@@ -246,12 +246,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return s
 
     def form(self):
+        big = urllib.parse.urlsplit(self.path).path == "/config/import"
         n = int(self.headers.get("Content-Length") or 0)
-        if n > 16384:
+        if n > (524288 if big else 16384):
             return None
         data = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
-        # un retour à la ligne ajouterait une clé à la configuration
-        return None if any(re.search(r"[\x00-\x1f\x7f]", v) for v in data.values()) else data
+        # un retour à la ligne ajouterait une clé à la configuration (sauf le fichier importé, validé en entier)
+        return None if any(re.search(r"[\x00-\x1f\x7f]", v) for k, v in data.items()
+                           if not (big and k == "config" and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", v))) else data
 
     def same_origin(self):
         # https : page placée derrière un reverse proxy TLS
@@ -269,12 +271,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sess = self.session()
         if not sess:
             return self.redirect("/login")
-        need = "admin" if url.path in ("/job/new", "/job/edit", "/dest/new", "/dest/edit", "/users") else \
+        need = "admin" if url.path in ("/job/new", "/job/edit", "/dest/new", "/dest/edit", "/users", "/config/export") else \
             "operateur" if url.path == "/job/restore" else "lecture"
         if not can(sess, need):
             return self.forbidden(sess)
         if url.path == "/users":
             return self.users_page(sess)
+        if url.path == "/config/export":
+            rc, out, err = vs(["config", "export"], 60)
+            if rc:
+                return self.settings(sess, messages(err))
+            self.log_message("configuration exportée par %r", sess["user"])
+            return self.send(200, out, "text/plain; charset=utf-8",
+                             headers=[("Content-Disposition", 'attachment; filename="vaultsync-%s.conf"' % time.strftime("%Y%m%d"))])
         if url.path == "/":
             return self.dashboard(sess)
         if url.path == "/job":
@@ -573,7 +582,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if old is None:
                 return self.page("Destination inconnue", result_box(False, "Cette destination n'existe pas."), sess, 404)
             values = dict(old, **(values or {}))
-            if old.get("smb_mount"):
+            if old.get("smb_mount") and not old.get("smb_share"):
                 return self.page(name, card("", '<p class="p-4">Partage monté sur le serveur : modifie-le avec <code>vaultsync dest add %s</code>.</p>' % esc(name)), sess)
             if old.get("protocol") in ("ssh", "sftp"):
                 rc, key, _ = vs(["dest", "pubkey", name], 30)
@@ -666,9 +675,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         alert_box = box("Alertes", "/alerts", alerts, "Enregistrer")
         alert_box = alert_box[:alert_box.rindex("</div>")] + test + "</div>" if test else alert_box
         pw_box = box("Mot de passe", "/password", password, "Changer le mot de passe")
-        boxes = alert_box + box("Sauvegardes", "/settings", general, "Enregistrer") + pw_box if can(sess, "admin") else pw_box
+        conf_box = card("Configuration", '<div class="stack p-6"><p class="sub">Pour remonter ce serveur ou en préparer un autre. Les mots de passe ne sont '
+                        'jamais inclus : ils seront à ressaisir.</p><p><a class="%s" href="/config/export">Télécharger la configuration</a></p>'
+                        '<form class="stack" method="post" action="/config/import">%s%s<div><button class="%s">Importer</button></div></form></div>'
+                        % (btn_class(), self.csrf_field(sess),
+                           forms.field("Importer une configuration", '<textarea class="input" name="config" rows="6" required placeholder="Colle ici le contenu d\'un fichier exporté"></textarea>',
+                                       "Vérifiée avant d'être appliquée ; l'actuelle est gardée en copie (.bak)."), btn_class("danger")))
+        upd_box = card("Mise à jour", '<div class="stack p-6"><p class="sub">Depuis le dépôt git d\'où vaultsync a été installé. La page redémarre ensuite.</p>'
+                       '<div class="flex flex-wrap gap-2"><form class="inline" method="post" action="/update">%s<input type="hidden" name="check" value="1"><button class="%s">Vérifier</button></form>'
+                       '<form class="inline" method="post" action="/update">%s<button class="%s">Mettre à jour</button></form></div></div>'
+                       % (self.csrf_field(sess), btn_class(), self.csrf_field(sess), btn_class("primary")))
+        boxes = alert_box + box("Sauvegardes", "/settings", general, "Enregistrer") + conf_box + upd_box + pw_box if can(sess, "admin") else pw_box
         self.page("Réglages", (result_box(False, error) if error else result_box(True, ok) if ok else "") + '<div class="grid-cards">%s</div>' % boxes,
                   sess, 400 if error else 200)
+
+    def config_import(self, sess, data):
+        text = data.get("config", "").replace("\r\n", "\n")
+        fd, tmp = tempfile.mkstemp(prefix="import-", suffix=".conf", dir=os.path.dirname(os.path.abspath(__file__)))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text if text.endswith("\n") else text + "\n")
+            rc, out, err = vs(["config", "import", tmp], 120)
+        finally:
+            os.unlink(tmp)
+        self.log_message("import de configuration par %r : code %d", sess["user"], rc)
+        self.settings(sess, messages(err) if rc else "", "" if rc else out.strip())
+
+    def update(self, sess, data):
+        if data.get("check"):
+            rc, out, err = vs(["self-update", "--check"], 120)
+            return self.settings(sess, messages(err) if rc else "", "" if rc else out.strip())
+        self.log_message("mise à jour lancée par %r", sess["user"])
+        subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG, "self-update"], stdin=subprocess.DEVNULL, env=ENV,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.page("Mise à jour lancée", result_box(True, "La mise à jour tourne en arrière-plan. La page redémarre : recharge-la dans une minute. "
+                                                   "Le résultat est dans le Journal.") + "<p>%s</p>" % link("/settings", "← Réglages"), sess)
 
     # --- comptes (admin) ---
     def users_page(self, sess, error="", ok=""):
@@ -866,7 +907,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_delete(sess, data, path.split("/")[1])
         handler = {"/job/save": self.job_save, "/dest/save": self.dest_save,
                    "/settings": self.settings_save, "/password": self.password_save,
-                   "/alerts": self.alerts_save, "/job/restore": self.restore_start, "/job/restore-db": self.restore_db_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
+                   "/alerts": self.alerts_save, "/config/import": self.config_import, "/update": self.update, "/job/restore": self.restore_start, "/job/restore-db": self.restore_db_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
         if handler:
             return handler(sess, data)
         self.send(404, "inconnu", "text/plain; charset=utf-8")

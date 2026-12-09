@@ -121,8 +121,9 @@ conn_validate() {
 	'') verr "protocol manquant (ssh, sftp, smb, ftp, ftps)" ;;
 	*) verr "protocol inconnu : $J_protocol" ;;
 	esac
-	# smb monté (smb_mount) : ni hôte ni utilisateur, la destination est locale
-	if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
+	# smb monté (smb_mount seul) : ni hôte ni utilisateur, la destination est
+	# locale ; smb_mount + host + smb_share : montage automatique par vaultsync
+	if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ] || [ -n "$J_host$J_smb_share" ]; then
 		case $J_host in
 		'') verr "host manquant" ;;
 		-* | *[!A-Za-z0-9._:-]*) verr "host invalide : $J_host" ;;
@@ -139,7 +140,15 @@ conn_validate() {
 		;;
 	smb)
 		if [ -n "$J_smb_mount" ]; then
-			case $J_smb_mount in /*) ;; *) verr "smb_mount doit être un chemin absolu" ;; esac
+			case $J_smb_mount in
+			/ | /proc* | /sys* | /dev* | /etc* | /boot* | /usr* | /bin* | /sbin* | /lib*) verr "smb_mount refusé : $J_smb_mount" ;;
+			/*) ;;
+			*) verr "smb_mount doit être un chemin absolu" ;;
+			esac
+			if [ -n "$J_host$J_smb_share" ]; then
+				share_ok "$J_smb_share" || verr "smb_share invalide (nom du partage seul, sans serveur ni dossier) : $J_smb_share"
+				[ -n "$J_secrets_file" ] || verr "montage automatique : fichier de secrets requis (password=..., domain=...)"
+			fi
 		else
 			if [ -z "$J_smb_share" ]; then
 				verr "smb exige smb_share (nom du partage) ou smb_mount (partage monté)"
@@ -483,19 +492,11 @@ cmd_dest_add() {
 		D_allow_insecure=yes
 	fi
 	if [ "$J_protocol" = smb ]; then
-		_m=n
-		[ -n "$J_smb_mount" ] && _m=o
-		if ask_yn "Le partage SMB est-il monté localement (CIFS, fstab) ?" "$_m"; then
-			ask J_smb_mount "Point de montage" "$J_smb_mount" v_abs
-			J_smb_share=''; J_host=''; J_user=''; J_port=''; J_secrets_file=''
-		else
-			J_smb_mount=''
-			ask J_smb_share "Nom du partage" "$J_smb_share" v_share
-		fi
+		ask_smb "$1"
 	else
 		J_smb_mount=''; J_smb_share=''
 	fi
-	if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
+	if ! smb_manual; then
 		ask J_host "Serveur" "$J_host" v_host
 		ask J_user "Utilisateur distant" "${J_user:-vaultsync}" v_user
 		ask J_port "Port (vide = défaut)" "$J_port" v_port
@@ -522,7 +523,7 @@ cmd_dest_add() {
 		;;
 	ftp | ftps | smb)
 		J_ssh_key=''
-		if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
+		if ! smb_manual; then
 			J_secrets_file=${J_secrets_file:-$(secrets_default "$1")}
 			mkdir -p "$(dirname -- "$J_secrets_file")"
 			[ "$J_secrets_file" = "$(secrets_default "$1")" ] && chmod 700 "$(dirname -- "$J_secrets_file")"

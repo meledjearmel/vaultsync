@@ -194,6 +194,72 @@ code 'smb monté : rétention' 0 vs run j
 check_retention "$BASE"
 unset VAULTSYNC_SKIP_MOUNTCHECK
 
+# ---------------------------------------------------------------- smb monté par vaultsync
+# Faux mount/umount/mountpoint : le « partage » est $TMP/share ; monter copie son
+# contenu dans le point de montage, démonter le remet dans le partage.
+P=smb-auto
+FB=$TMP/fakebin
+mkdir -p "$FB" "$TMP/share"
+cat >"$FB/mount" <<EOF
+#!/bin/sh
+o=''; while [ \$# -gt 2 ]; do [ "\$1" = -o ] && o=\$2; shift; done
+printf '%s %s %s\n' "\$o" "\$1" "\$2" >>"$TMP/mount.args"
+c=\$(printf '%s' "\$o" | tr ',' '\n' | sed -n 's/^credentials=//p')
+cp "\$c" "$TMP/mount.cred"
+grep -qx 'password=testpass' "\$c" || { echo 'mount error(13): Permission denied' >&2; exit 32; }
+[ "\$1" = //127.0.0.1/backup ] || { echo 'mount error(2): No such file or directory' >&2; exit 32; }
+cp -a "$TMP/share/." "\$2/" && printf '%s\n' "\$2" >>"$TMP/mounted"
+EOF
+cat >"$FB/umount" <<EOF
+#!/bin/sh
+[ "\$1" = -l ] && shift; [ "\$1" = -- ] && shift
+grep -qx "\$1" "$TMP/mounted" 2>/dev/null || exit 32
+rm -rf "$TMP/share" && mkdir "$TMP/share" && cp -a "\$1/." "$TMP/share/" && find "\$1" -mindepth 1 -delete
+grep -vx "\$1" "$TMP/mounted" >"$TMP/m2"; mv "$TMP/m2" "$TMP/mounted"
+EOF
+cat >"$FB/mountpoint" <<EOF
+#!/bin/sh
+[ "\$1" = -q ] && shift; [ "\$1" = -- ] && shift
+grep -qx "\$1" "$TMP/mounted" 2>/dev/null
+EOF
+chmod +x "$FB/mount" "$FB/umount" "$FB/mountpoint"
+: >"$TMP/mounted"
+MP=$TMP/mp
+aconf() { conf smb rt incremental "smb_mount=$MP" host=127.0.0.1 user=tester smb_share=backup "$@"; }
+reset_src
+aconf "secrets_file=$SEC"
+code 'smb auto : incrémental accepté' 0 vs check
+if [ "$(id -u)" -ne 0 ]; then
+	code 'smb auto : root exigé -> 8' 8 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j
+	ok 'smb auto : message root' grep -q 'root' "$TMP/out"
+fi
+export VAULTSYNC_MOUNT_NOROOT=1
+code 'smb auto : run' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j
+ok 'smb auto : a.txt dans le partage' test "$(cat "$TMP/share/rt/current/a.txt" 2>/dev/null)" = v1
+ok 'smb auto : démonté après le run' test ! -s "$TMP/mounted"
+ok 'smb auto : point de montage retiré' test -z "$(ls -A "$MP" 2>/dev/null)"
+ok 'smb auto : identifiants passés à mount' grep -q '^username=tester$' "$TMP/mount.cred"
+ok 'smb auto : fichier d identifiants effacé' sh -c '! find "$1" -name smbmount.cred 2>/dev/null | grep -q .' _ "${TMPDIR:-/tmp}"
+ok 'smb auto : partage et point propre au processus' grep -q "//127.0.0.1/backup $MP/[0-9]*-[0-9]*$" "$TMP/mount.args"
+sleep 1
+echo v4 >"$SRC/a.txt"
+code 'smb auto : run 2' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j
+ok 'smb auto : a.txt mis à jour' test "$(cat "$TMP/share/rt/current/a.txt")" = v4
+ok 'smb auto : ancienne version dans history (incrémental)' grep -qx v1 "$TMP/share/rt"/history/*/a.txt
+mkdir -p "$MP/999999-1"
+aconf "secrets_file=$TMP/badsec"
+code 'smb auto : mauvais mot de passe -> 10' 10 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j
+ok 'smb auto : point orphelin nettoyé' test ! -e "$MP/999999-1"
+ok 'smb auto : rien de monté après échec' test ! -s "$TMP/mounted"
+ok 'smb auto : mot de passe absent des logs' sh -c '! grep -rq testpass "$1"' _ "$VAULTSYNC_LOG_DIR"
+aconf
+code 'smb auto : sans secrets_file -> 3' 3 vs check
+conf smb rt incremental "smb_mount=$MP" host=127.0.0.1 user=tester "secrets_file=$SEC"
+code 'smb auto : sans smb_share -> 3' 3 vs check
+conf smb rt incremental smb_mount=/etc/x host=127.0.0.1 user=tester smb_share=backup "secrets_file=$SEC"
+code 'smb auto : point de montage système refusé' 3 vs check
+unset VAULTSYNC_MOUNT_NOROOT
+
 # ---------------------------------------------------------------- restauration
 for P in sftp ftps smb mnt; do
 	case $P in

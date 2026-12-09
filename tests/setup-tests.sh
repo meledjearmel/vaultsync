@@ -115,7 +115,7 @@ ok 'secret inchangé' grep -qx 'password=testpass' "$TMP/cfg/ftpjob.secret"
 
 # --- smbclient : incrémental refusé ---
 answers 'setup smb' 0 \
-	smb n backup 127.0.0.1 tester '' testpass '' "$SRC" rt-smb incremental archive aucune 0 n '' n '' '' '' '' '' '' o n \
+	smb 3 backup 127.0.0.1 tester '' testpass '' "$SRC" rt-smb incremental archive aucune 0 n '' n '' '' '' '' '' '' o n \
 	-- setup smbjob
 ok 'smb : incrémental refusé' grep -q 'incremental impossible avec smbclient' "$TMP/out"
 ok 'smb : mode archive' has smbjob 'mode=archive'

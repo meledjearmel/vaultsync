@@ -296,16 +296,16 @@ codein() { # comme code, en gardant l entrée standard
 	fi
 }
 mkdir -p "$TMP/smbsrc" && echo a >"$TMP/smbsrc/a"
-printf 'smb\nn\nbackup\n127.0.0.1\ntester\n\ntestpass\n\nn\no\no\n' >"$TMP/in"
+printf 'smb\n3\nbackup\n127.0.0.1\ntester\n\ntestpass\n\nn\no\no\n' >"$TMP/in"
 codein 'smb : dest add' 0 smbv dest add partage <"$TMP/in"
 printf 'partage:/smbjob\n%s\n\n\n\n\n\n\n\n\n\n\n\n\n\n\no\nn\n' "$TMP/smbsrc" >"$TMP/in"
 codein 'smb : setup avec les réponses par défaut' 0 smbv setup smbjob <"$TMP/in"
 ok 'smb : mode archive proposé' grep -qx 'mode=archive' "$SMBC"
 code 'smb : run' 0 smbv run smbjob
-printf 'smb\nn\nbackup\n127.0.0.1\ntester\n\nfaux\n\nn\no\no\n' >"$TMP/in"
+printf 'smb\n3\nbackup\n127.0.0.1\ntester\n\nfaux\n\nn\no\no\n' >"$TMP/in"
 codein 'smb : mauvais mot de passe' 8 smbv dest add faux <"$TMP/in"
 ok 'smb : cause expliquée' grep -q 'mot de passe ou domaine incorrect' "$TMP/out"
-printf 'smb\nn\nMes Documents\n127.0.0.1\njean dupont\n\nsecret\n\nn\no\nn\n' >"$TMP/in"
+printf 'smb\n3\nMes Documents\n127.0.0.1\njean dupont\n\nsecret\n\nn\no\nn\n' >"$TMP/in"
 codein 'smb : partage et compte avec espaces' 0 smbv dest add espaces <"$TMP/in"
 code 'smb : configuration valide' 0 smbv check
 

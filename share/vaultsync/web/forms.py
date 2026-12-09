@@ -165,6 +165,8 @@ def dest_form(hidden, name, v, new):
         field("Serveur", text("host", v.get("host", ""), 'required placeholder="192.168.1.20"'), "Adresse IP ou nom, sans // ni dossier"),
         field("Port", text("port", v.get("port", ""), 'type="number" min="1" max="65535" placeholder="par défaut"')))
     body += field("Nom du partage", text("smb_share", v.get("smb_share", ""), 'placeholder="backup"'), "Seulement le nom : backup pour //nas/backup", "if-smb")
+    auto = v.get("smb_automount") or ("yes" if new or v.get("smb_mount") else "no")
+    body += '<div class="if-smb">%s<small class="sub">Le serveur monte le partage le temps de la sauvegarde, puis le démonte : '        'les sauvegardes incrémentales deviennent possibles. Décoché : envoi par smbclient, archive ou full seulement.</small></div>' %         check("smb_automount", "Monter le partage pendant la sauvegarde (recommandé)", auto == "yes")
     body += field("Utilisateur", text("user", v.get("user", ""), 'required autocomplete="off"'), "Compte sur le serveur de destination")
     body += field("Mot de passe", text("password", "", 'type="password" autocomplete="new-password"'),
                   "" if new else "Vide : garder le mot de passe enregistré", "if-password")
@@ -179,4 +181,6 @@ def dest_values(d):
     v = {k: d.get(k, "") for k in ("protocol", "host", "port", "user", "smb_share", "gpg_recipient", "password", "domain")}
     v["tls_verify"] = yes(d, "tls_verify") if v["protocol"] == "ftps" else "yes"
     v["encrypt"] = "gpg" if d.get("encrypt") == "yes" else "no"
+    if v["protocol"] == "smb":
+        v["smb_automount"] = yes(d, "smb_automount")
     return v

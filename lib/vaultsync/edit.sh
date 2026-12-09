@@ -7,7 +7,7 @@
 # les hooks (commandes exécutées), les chemins de clés SSH et les montages.
 
 EDIT_JOB_KEYS='destinations source mode schedule retention_days delete exclude gpg gpg_recipient retries retry_delay retry_backoff job_timeout min_free_mb db_type db_names db_host db_port db_user db_password'
-EDIT_DEST_KEYS='protocol host user port smb_share tls_verify host_key encrypt gpg_recipient password domain'
+EDIT_DEST_KEYS='protocol host user port smb_share smb_automount tls_verify host_key encrypt gpg_recipient password domain'
 EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours verify'
 
 edit_read() { # clés_autorisées -> variables E_cle ; E_KEYS = clés reçues
@@ -112,13 +112,13 @@ cmd_dest_put() { # [--new] nom
 	else
 		[ "$_create" -eq 1 ] || die "$E_NOJOB" "destination inconnue : $1"
 	fi
-	[ -z "$J_smb_mount" ] || die "$E_CONFIG" "partage monté : modifiez-le avec '$PROG dest add $1'"
+	smb_manual && die "$E_CONFIG" "partage monté : modifiez-le avec '$PROG dest add $1'"
 	_before="$J_protocol $J_host $J_port $J_user $J_tls_verify"
-	E_password=''; E_domain=''
+	E_password=''; E_domain=''; E_smb_automount=''
 	edit_read "$EDIT_DEST_KEYS"
 	for _ek in $E_KEYS; do
 		case $_ek in
-		password | domain) ;;
+		password | domain | smb_automount) ;;
 		host_key | encrypt | gpg_recipient) eval "D_$_ek=\$E_$_ek" ;;
 		*) eval "J_$_ek=\$E_$_ek" ;;
 		esac
@@ -126,13 +126,20 @@ cmd_dest_put() { # [--new] nom
 	_sf=''
 	case $J_protocol in
 	ssh | sftp)
-		J_secrets_file=''; J_smb_share=''
+		J_secrets_file=''; J_smb_share=''; J_smb_mount=''
 		J_ssh_key=${J_ssh_key:-$HOME/.ssh/vaultsync_ed25519}
 		key_ensure "$J_ssh_key" || exit "$E_GENERIC"
 		;;
 	ftps | smb)
 		J_ssh_key=''; D_host_key=''
 		[ "$J_protocol" = smb ] || J_smb_share=''
+		# montage automatique : point de montage fixe, jamais choisi depuis la page web
+		if [ "$J_protocol" != smb ]; then
+			J_smb_mount=''
+		elif [ -n "$E_smb_automount" ]; then
+			J_smb_mount=''
+			is_true "$E_smb_automount" && J_smb_mount=/mnt/vaultsync/$1
+		fi
 		_sf=${J_secrets_file:-$(secrets_default "$1")}
 		J_secrets_file=$_sf
 		if [ -z "$E_password" ]; then

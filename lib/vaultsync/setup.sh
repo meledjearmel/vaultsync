@@ -75,6 +75,33 @@ v_dest() {
 }
 v_mode() { mode_spec_valid "$1" || bad "ex. incremental, full, archive, incremental@mon-sat,archive@sun"; }
 v_uint() { is_uint "$1" || bad "nombre entier attendu"; }
+v_smbkind() { case $1 in 1 | 2 | 3) ;; *) bad "choix : 1, 2 ou 3" ;; esac; }
+
+# SMB : montage automatique, partage déjà monté (fstab) ou smbclient
+ask_smb() { # nom du job ou de la destination (point de montage par défaut)
+	printf '  Accès au partage :\n' >&2
+	printf '    1) vaultsync le monte pendant la sauvegarde (incrémental possible, root requis)\n' >&2
+	printf '    2) déjà monté sur ce serveur (fstab)\n' >&2
+	printf '    3) sans montage, avec smbclient (archive ou full seulement)\n' >&2
+	_sk=1
+	if smb_manual; then _sk=2; elif [ -z "$J_smb_mount" ] && [ -n "$J_smb_share" ]; then _sk=3; fi
+	ask _sk "Choix" "$_sk" v_smbkind
+	case $_sk in
+	1)
+		ask J_smb_share "Nom du partage" "$J_smb_share" v_share
+		smb_manual && J_smb_mount=''
+		J_smb_mount=${J_smb_mount:-/mnt/vaultsync/$1}
+		;;
+	2)
+		ask J_smb_mount "Point de montage" "$J_smb_mount" v_abs
+		J_smb_share=''; J_host=''; J_user=''; J_port=''; J_secrets_file=''
+		;;
+	3)
+		J_smb_mount=''
+		ask J_smb_share "Nom du partage" "$J_smb_share" v_share
+		;;
+	esac
+}
 v_share() { share_ok "$1" || bad "nom du partage seul, sans serveur ni dossier (ex. backup pour //nas/backup)"; }
 v_sched_kind() { case $1 in hourly | daily | weekly | monthly | cron | aucune) ;; *) bad "choix : hourly, daily, weekly, monthly, cron, aucune" ;; esac; }
 v_hhmm() { hhmm_ok "$1" || bad "heure HH:MM attendue"; }
@@ -252,19 +279,11 @@ cmd_setup() {
 	else
 		ask J_protocol "Protocole (ssh, sftp, ftp, ftps, smb)" "${J_protocol:-ssh}" v_proto
 		if [ "$J_protocol" = smb ]; then
-			_m=n
-			[ -n "$J_smb_mount" ] && _m=o
-			if ask_yn "Le partage SMB est-il monté localement (CIFS, fstab) ?" "$_m"; then
-				ask J_smb_mount "Point de montage" "$J_smb_mount" v_abs
-				J_smb_share=''; J_host=''; J_user=''; J_port=''; J_secrets_file=''
-			else
-				J_smb_mount=''
-				ask J_smb_share "Nom du partage" "$J_smb_share" v_share
-			fi
+			ask_smb "$J_name"
 		else
 			J_smb_mount=''; J_smb_share=''
 		fi
-		if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then
+		if ! smb_manual; then
 			ask J_host "Serveur de destination" "$J_host" v_host
 			ask J_user "Utilisateur distant" "${J_user:-vaultsync}" v_user
 			ask J_port "Port (vide = défaut)" "$J_port" v_port
@@ -275,7 +294,7 @@ cmd_setup() {
 			J_secrets_file=''
 			;;
 		ftp | ftps | smb)
-			if [ "$J_protocol" != smb ] || [ -z "$J_smb_mount" ]; then setup_secret; fi
+			smb_manual || setup_secret
 			J_ssh_key=''
 			;;
 		esac

@@ -56,6 +56,10 @@ sudo vaultsync web stop; sudo vaultsync web start   # seulement si tu utilises l
 
 Les fichiers sont remplacés d'un coup : un job lancé par cron pendant la mise à jour ne voit jamais un mélange de versions. La configuration, les logs et le crontab ne sont pas touchés.
 
+**Ensuite, sans SSH** : une installation faite depuis un dossier git note son origine. Les mises à jour suivantes se font avec `sudo vaultsync self-update` (`--check` pour seulement voir ce qui a changé), ou depuis la page web, **Réglages → Mise à jour** (admin). vaultsync fait le `git pull` (en tant que propriétaire du dossier), réinstalle au même endroit et relance la page web. S'il y a des modifications locales dans le dossier, rien n'est fait.
+
+**Changer de serveur ou le remonter** : `vaultsync config export sauvegarde.conf` (ou **Réglages → Télécharger la configuration**) donne toute la configuration, jobs, destinations et réglages, **sans aucun mot de passe**. Sur l'autre serveur : `vaultsync config import sauvegarde.conf` (ou coller le fichier dans **Réglages → Importer**). Le fichier est vérifié avant d'être appliqué, l'ancienne configuration est gardée en `.bak-DATE`, et les tâches cron déjà installées sont mises à jour. L'import liste les mots de passe à recréer : ressaisis-les dans la page web (modifier la destination) ou recrée les fichiers `password=...` en mode 600.
+
 **Désinstallation** : `vaultsync uninstall`, `vaultsync web disable` et `echo summary_time= | vaultsync global put` (pour retirer les lignes cron), puis `sh install.sh --uninstall`.
 
 ### Qui doit lancer vaultsync ?
@@ -309,9 +313,26 @@ schedule=daily 01:15
 
 ### Vers un partage Windows / Samba
 
-Deux possibilités :
+Trois possibilités :
 
-- **Partage monté** (recommandé, permet l'incrémental) : monte le partage en CIFS (par exemple dans `/etc/fstab`), puis :
+- **Montage automatique** (recommandé, permet l'incrémental, rien à configurer sur le serveur) : vaultsync monte le partage au début de la commande et le démonte à la fin.
+  ```ini
+  protocol=smb
+  host=nas.lan
+  user=sauvegarde
+  smb_share=backup
+  smb_mount=/mnt/vaultsync/nas      ; dossier de base des points de montage
+  secrets_file=/etc/vaultsync/secrets/nas   ; password=..., domain=... (facultatif)
+  destination=serveur1
+  mode=incremental@mon-sat,archive@sun
+  ```
+  - Il faut tourner en root (cron root, `sudo`) et avoir le paquet `cifs-utils` (`vaultsync deps` le propose).
+  - Chaque commande monte le partage dans un point qui lui est propre (`/mnt/vaultsync/nas/PID-…`) : deux jobs en parallèle ne se démontent jamais le partage l'un sous l'autre. Les points laissés par un arrêt brutal sont nettoyés au montage suivant.
+  - Le mot de passe passe par un fichier d'identifiants temporaire (mode 600), effacé juste après le montage : il n'apparaît ni dans `ps` ni dans les logs.
+  - Options CIFS en plus (par exemple `vers=3.0`) : `mount_options=vers=3.0` dans le fichier de secrets.
+  - Dans l'assistant (`setup`, `dest add`) : choix 1. Sur la page web : case « Monter le partage pendant la sauvegarde », cochée par défaut.
+
+- **Partage déjà monté** par l'administrateur (par exemple dans `/etc/fstab`) :
   ```ini
   protocol=smb
   smb_mount=/mnt/nas-backup
@@ -522,7 +543,7 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `job_timeout` | `0` | durée maximale en secondes (0 = illimitée) |
 | `min_free_mb` | `100` | espace libre exigé sur la destination (0 = pas de contrôle) |
 | `smb_share` | — | nom du partage (SMB sans montage) |
-| `smb_mount` | — | point de montage CIFS (SMB monté) |
+| `smb_mount` | — | point de montage CIFS. Seul : partage déjà monté. Avec `host` et `smb_share` : montage automatique par vaultsync |
 | `tls_verify` | `yes` | FTPS : `no` seulement pour un certificat auto-signé de confiance |
 | `destinations` | — | `nom:dossier[:mode], …` : envoi vers des destinations nommées (remplace `protocol`, `host`, `user`, `port`, `destination`, `ssh_key`, `secrets_file`, `smb_*`) |
 | `db_type` | — | `mysql` (MariaDB aussi) ou `postgres` : exporte des bases dans `source` avant chaque sauvegarde |
@@ -552,7 +573,7 @@ Les mots de passe ne vont **jamais** dans la configuration : seulement dans `sec
 |---|---|---|---|---|
 | `ssh` | rsync | oui | oui | oui |
 | `sftp`, `ftp`, `ftps` | lftp | oui | oui | oui |
-| `smb` + `smb_mount` | rsync (local) | oui | oui | oui |
+| `smb` + `smb_mount` (déjà monté ou montage automatique) | rsync (local) | oui | oui | oui |
 | `smb` sans montage | smbclient | non | oui | oui |
 
 ---
@@ -580,6 +601,9 @@ vaultsync [options] <commande> [arguments]
 | `restore list <job>` | points de restauration de chaque destination |
 | `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |
 | `restore-db <job> <dest\|-> <point> <base> [nouvelle]` | importe une base sauvegardée dans une base neuve (jamais par-dessus la base en service) |
+| `config export [fichier]` | configuration complète sans mot de passe (sortie standard par défaut) |
+| `config import <fichier>` | remplace la configuration après vérification (ancienne gardée en `.bak-DATE`) et liste les mots de passe à recréer |
+| `self-update [--check]` | met à jour depuis le dépôt git d'installation, puis relance la page web |
 | `verify [--send] [job]` | test de restauration : relit des fichiers de la dernière sauvegarde et les compare aux originaux (code 9 si une sauvegarde est illisible ; `--send` : alerte en cas d'échec) |
 | `usage [--porcelain] [job]` | espace occupé par chaque sauvegarde sur chaque destination, place libre, évolution sur 7 jours |
 | `catchup` | lance une fois chaque job installé dont l'horaire prévu est passé sans exécution |
@@ -757,6 +781,7 @@ lib/vaultsync/
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
   usage.sh                  espace occupé sur les destinations (mesure, historique)
   verify.sh                 test de restauration (relecture et comparaison)
+  maint.sh                  export/import de la configuration, mise à jour depuis git
   catchup.sh                rattrapage au démarrage, lignes cron annexes
   db.sh                     export des bases MariaDB/MySQL et PostgreSQL avant la sauvegarde
   summary.sh                résumé quotidien et sa ligne cron
@@ -796,6 +821,7 @@ sh tests/lint.sh                         # shellcheck
 | `setup-tests` | assistant, clé SSH |
 | `web-tests` | comptes et rôles (droits vérifiés côté serveur), serveur, scénario HTTP complet, création et modification en HTTPS, démarrage au boot, page statique |
 | `dest-tests` | destinations : validation, plusieurs destinations, secrets, clé d'hôte (vrai sshd), assistant |
+| `maint-tests` | export/import de la configuration (sans mot de passe, refus d'un fichier invalide, cron), mise à jour depuis un vrai dépôt git |
 | `verify-tests` | test de restauration : copie, archive, SMB réel, altérations détectées, alerte, ligne cron |
 | `db-tests` | bases : exports MariaDB et PostgreSQL réels, échecs (mot de passe, base absente), restauration, édition |
 
@@ -804,7 +830,7 @@ Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh`
 ### Limites connues
 
 - La page web ne modifie ni les alertes, ni la connexion d'un job sans destination nommée : utilise `vaultsync setup <job>`.
-- smbclient ne permet pas l'incrémental : monte le partage (`smb_mount`) pour en profiter.
+- smbclient ne permet pas l'incrémental : utilise le montage automatique (`smb_mount` avec `host` et `smb_share`) pour en profiter.
 - Les planifications `cron …` (expression libre) ne sont pas rattrapées après un arrêt de la machine.
 
 Le cahier des charges complet est dans [SPEC.md](SPEC.md).

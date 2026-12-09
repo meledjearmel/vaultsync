@@ -55,8 +55,9 @@ src_arg() { # dossier -> contenu (slash final), fichier -> tel quel
 
 check_rsync() {
 	if [ "$LOCAL_DEST" -eq 1 ]; then
-		is_mounted "$J_smb_mount" || {
-			log ERROR "partage SMB non monté : $J_smb_mount (rien n'est copié sur le disque local)"
+		if smb_auto; then smb_automount || return; fi
+		is_mounted "$SMB_MNT" || {
+			log ERROR "partage SMB non monté : $SMB_MNT (rien n'est copié sur le disque local)"
 			TRANSIENT=0
 			return "$E_PRECHECK"
 		}

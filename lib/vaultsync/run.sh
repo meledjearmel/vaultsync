@@ -154,7 +154,7 @@ job_execute() {
 	WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync.XXXXXX") || { log ERROR "mktemp impossible"; return "$E_GENERIC"; }
 	if [ -n "$J_secrets_file" ]; then
 		SECRET_PASSWORD=$(secret_get password)
-		if [ -z "$SECRET_PASSWORD" ] && { [ "$ENGINE" = smb ] || [ "$J_protocol" = ftp ] || [ "$J_protocol" = ftps ]; }; then
+		if [ -z "$SECRET_PASSWORD" ] && { [ "$ENGINE" = smb ] || smb_auto || [ "$J_protocol" = ftp ] || [ "$J_protocol" = ftps ]; }; then
 			log ERROR "aucun « password= » dans $J_secrets_file"
 			return "$E_PRECHECK"
 		fi

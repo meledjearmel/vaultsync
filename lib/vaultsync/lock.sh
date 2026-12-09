@@ -71,6 +71,7 @@ slot_acquire() {
 }
 
 cleanup() {
+	smb_unmount_all
 	[ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"
 	WORK_DIR=''
 	lock_release "$LOCK_SLOT"; LOCK_SLOT=''
