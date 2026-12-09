@@ -182,6 +182,11 @@ def session_of(user, pw):
 csrf = re.search(r'name="csrf" value="([^"]+)"', req("/")[1]).group(1)  # nouvelle session
 req("/dest/save", smb)
 check("job recréé pour les rôles", req("/job/save", job)[0] == 200 and "[docs]" in conf())
+st, body = req("/settings", {"max_parallel": "1", "queue_timeout": "60", "log_retention_days": "10", "bwlimit": "0", "catchup": "yes",
+                              "verify_day": "sun", "verify_time": "05:30"})
+check("test de restauration planifié", st == 200 and "verify=sun 05:30" in conf() and '<option value="sun" selected>' in body, body)
+st, body = req("/job?name=docs")
+check("carte test de restauration", "Test de restauration" in body and "Jamais testée" in body and 'value="verify"' in body, body)
 st, body = req("/users")
 check("page des comptes (admin)", st == 200 and "%s (admin)" % USER in body and 'href="/users"' in body, body)
 check("compte trop court refusé", req("/users/save", {"new": "1", "name": "lea", "role": "lecture", "password": "court"})[0] == 400)
@@ -209,6 +214,7 @@ omar = session_of("omar", "operateur-1234")
 st, body = omar("/job?name=docs")
 check("opérateur : boutons Lancer et Restaurer", 'value="run"' in body and "/job/restore?name=docs" in body and "/job/edit?name=docs" not in body, body)
 check("opérateur : simulation autorisée", omar("/action", {"job": "docs", "action": "dry-run"})[0] == 200)
+check("opérateur : test de restauration autorisé", omar("/action", {"job": "docs", "action": "verify"})[0] == 200)
 check("opérateur : désinstallation cron refusée", omar("/action", {"job": "docs", "action": "uninstall"})[0] == 403)
 check("opérateur : modification refusée", omar("/job/save", {"name": "docs", "source": "/etc"})[0] == 403)
 

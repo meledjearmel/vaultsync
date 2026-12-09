@@ -81,6 +81,8 @@ fi
 . "$LIB_DIR/usage.sh"
 # shellcheck source=lib/vaultsync/db.sh
 . "$LIB_DIR/db.sh"
+# shellcheck source=lib/vaultsync/verify.sh
+. "$LIB_DIR/verify.sh"
 
 usage() {
 	cat <<EOF
@@ -104,6 +106,7 @@ Commandes :
                         restaure dans un dossier neuf (rien n'est écrasé)
   usage [--porcelain] [job]
                         espace occupé sur chaque destination, évolution sur 7 jours
+  verify [--send] [job] test de restauration : relit des fichiers de chaque sauvegarde
   catchup               lance les sauvegardes manquées (machine éteinte à l'heure prévue)
   summary [--send]      résumé de toutes les sauvegardes (--send : l'envoie)
   notify-test          envoie une notification de test (notify_url, notify_email)
@@ -178,6 +181,7 @@ main() {
 	summary) cmd_summary "$@" ;;
 	catchup) cmd_catchup "$@" ;;
 	usage) cmd_usage "$@" ;;
+	verify) cmd_verify "$@" ;;
 	web) cmd_web "$@" ;;
 	enable | disable)
 		{ [ $# -eq 1 ] && valid_name "$1"; } || die "$E_USAGE" "usage : $PROG $_cmd <job>"

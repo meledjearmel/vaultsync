@@ -128,6 +128,8 @@ mysql_conf shop
 check 'une seule base' 0 vs run shop
 ok 'export d une base retirée supprimé' test ! -e "$TMP/my/blog.sql.gz"
 ok 'shop conservé' test -s "$TMP/my/shop.sql.gz"
+check 'test de restauration de la base' 0 vs verify shop
+contains 'export relu' 'shop : OK - 1 fichier(s) relu(s)'
 
 # --- PostgreSQL ---
 conf <<EOF

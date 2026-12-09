@@ -29,7 +29,7 @@ on_success on_failure retries retry_delay retry_backoff job_timeout min_free_mb
 smb_share smb_mount tls_verify destinations
 db_type db_names db_host db_port db_user db_secrets_file'
 GLOBAL_KEYS='max_parallel queue_timeout log_max_kb log_keep log_retention_days
-web_bind web_port notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours'
+web_bind web_port notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours verify'
 
 VERBOSE=0
 QUIET=0

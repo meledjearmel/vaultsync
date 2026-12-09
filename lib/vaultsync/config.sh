@@ -98,6 +98,7 @@ global_defaults() {
 	G_catchup=yes
 	G_bwlimit=0
 	G_quiet_hours=''
+	G_verify=''
 }
 
 global_load() {
@@ -121,6 +122,7 @@ global_load() {
 		catchup) G_catchup=$_v ;;
 		bwlimit) G_bwlimit=$_v ;;
 		quiet_hours) G_quiet_hours=$_v ;;
+		verify) G_verify=$_v ;;
 		esac
 	done <<EOF
 $(config_dump global)
@@ -257,6 +259,9 @@ global_validate() {
 	is_uint "$G_bwlimit" || { warn "config [global]: bwlimit doit être un entier (Ko/s, 0 = illimité)"; _ge=1; }
 	if [ -n "$G_quiet_hours" ] && ! quiet_ok "$G_quiet_hours"; then
 		warn "config [global]: quiet_hours attendu sous la forme HH:MM-HH:MM (ex. 08:00-18:00)"; _ge=1
+	fi
+	if [ -n "$G_verify" ] && ! verify_ok "$G_verify"; then
+		warn "config [global]: verify attendu sous la forme JOUR HH:MM (ex. sun 05:00)"; _ge=1
 	fi
 	return "$_ge"
 }

@@ -25,6 +25,7 @@ ACTIONS = {
     # action -> (argv, libellé, synchrone)
     "dry-run": (["dry-run"], "dry-run", True),
     "run": (["run"], "exécution", False),
+    "verify": (["verify"], "test de restauration", False),
     "test-success": (["test-hook", None, "success"], "test du hook on_success", True),
     "test-failure": (["test-hook", None, "failure"], "test du hook on_failure", True),
     "enable": (["enable"], "activation", True),
@@ -125,7 +126,8 @@ def messages(err):
 ROLES = {"lecture": 0, "operateur": 1, "admin": 2}
 ROLE_LABELS = (("lecture", "Lecture : consulter"), ("operateur", "Opérateur : + lancer, restaurer, activer"),
                ("admin", "Admin : + modifier, comptes, réglages"))
-OPERATOR_ACTIONS = ("run", "dry-run", "enable", "disable")
+OPERATOR_ACTIONS = ("run", "dry-run", "enable", "disable", "verify")
+VERIFY_LABELS = {"ok": ("success", "relisible"), "failure": ("failure", "en échec"), "skipped": ("warn", "non vérifié")}
 
 
 def accounts():
@@ -380,7 +382,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         summary = '<p class="summary">%s %s <span>%s</span></p>' % (badge(state(j)), ago(j["last_end"]), esc(schedule_text(j["schedule"])))
         self.page(name,
                   '<div class="split"><div class="stack">%s%s%s%s</div><div class="stack">%s</div></div>'
-                  % (self.targets_table(j), self.usage_card(name),
+                  % (self.targets_table(j), self.usage_card(name) + self.verify_card(sess, name),
                      card("Exécutions récentes", '<ul class="rows scroll">%s</ul>' % (loglist or '<li class="empty">Aucune exécution pour le moment.</li>')),
                      card("Paramètres", '<dl class="params">%s</dl>' % params if params else pre(err)),
                      (card("Gestion", '<ul class="rows">%s</ul>' % manage, '<a class="link" href="/job/edit?name=%s">Modifier</a>' % esc(name))
@@ -432,6 +434,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rc, out, _ = vs(["usage", "--porcelain"] + ([job] if job else []), timeout=60)
         keys = ("job", "dest", "size", "free", "delta", "at")
         return [dict(zip(keys, l.split("\t"))) for l in out.splitlines() if l.count("\t") >= 5] if rc == 0 else []
+
+    def verify_card(self, sess, name):
+        rc, out, _ = vs(["verify", "--last", name], timeout=60)
+        p = out.rstrip("\n").split("\t") if rc == 0 and out.count("\t") >= 2 else None
+        if p:
+            kind, label = VERIFY_LABELS.get(p[0], ("warn", p[0]))
+            body = '<div class="p-4 stack"><p>%s %s</p><p class="sub">%s</p></div>' % (badge(kind, label), ago(p[1]), esc(p[2]))
+        else:
+            body = '<p class="empty">Jamais testée : relit quelques fichiers de la dernière sauvegarde et les compare aux originaux.</p>'
+        return card("Test de restauration", body, self.action_button(sess, name, "verify", "Tester maintenant"))
 
     def usage_card(self, name):
         rows = self.usage(name)
@@ -601,7 +613,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    'vide : aucune. « Lancer maintenant » reste possible.</small>' % (
                        forms.field("Heures calmes : de", forms.text("quiet_from", qh[0], 'type="time"')),
                        forms.field("à", forms.text("quiet_to", qh[1], 'type="time"'))) +
-                   forms.check("catchup", "Rattraper au démarrage les sauvegardes manquées (serveur éteint à l'heure prévue)", v.get("catchup", "yes") == "yes"))
+                   forms.check("catchup", "Rattraper au démarrage les sauvegardes manquées (serveur éteint à l'heure prévue)", v.get("catchup", "yes") == "yes") +
+                   '<div class="fields">%s%s</div><small class="sub">Chaque semaine, relit des fichiers de chaque sauvegarde et les compare aux originaux ; '
+                   'alerte en cas d\'échec. Vide : jamais.</small>' % (
+                       forms.field("Test de restauration : le", forms.select("verify_day", (("", "jamais"),) + tuple(list(forms.DAYS.items())[:7]), (v.get("verify", "") + " ").split(" ")[0])),
+                       forms.field("à", forms.text("verify_time", (v.get("verify", "") + " ").split(" ")[1], 'type="time"'))))
         alerts = (forms.field("Notification (ntfy ou webhook)", forms.text("notify_url", v.get("notify_url", ""), 'type="url" placeholder="https://ntfy.sh/mon-sujet-secret"'),
                               "Reçoit un message à chaque alerte ; vide : aucune") +
                   forms.field("E-mail", forms.text("notify_email", v.get("notify_email", ""), 'type="email" placeholder="admin@example.com"'),
@@ -698,7 +714,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def settings_save(self, sess, data):
         rc, _, err = vs(["global", "put"], 60, dict({k: data.get(k, "") for k in ("max_parallel", "queue_timeout", "log_retention_days", "bwlimit")}, catchup=forms.yes(data, "catchup"),
-                 quiet_hours="%s-%s" % (data["quiet_from"], data["quiet_to"]) if data.get("quiet_from") and data.get("quiet_to") else ""))
+                 quiet_hours="%s-%s" % (data["quiet_from"], data["quiet_to"]) if data.get("quiet_from") and data.get("quiet_to") else "",
+                 verify="%s %s" % (data["verify_day"], data.get("verify_time") or "05:00") if data.get("verify_day") else ""))
         self.settings(sess, messages(err) if rc else "", "Réglages enregistrés.")
 
     def password_save(self, sess, data):

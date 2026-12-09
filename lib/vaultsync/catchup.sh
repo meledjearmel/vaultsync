@@ -25,8 +25,9 @@ cron_extras_refresh() {
 	command -v crontab >/dev/null 2>&1 || return 0
 	_xc=$(mktemp) || return 1
 	crontab_read >"$_xc"
-	awk -v a="$SUMMARY_MARKER" -v b="$CATCHUP_MARKER" \
-		'!(!/^[ \t]*#/ && $(NF - 1) == "#" && ($NF == a || $NF == b))' "$_xc" >"$_xc.new"
+	awk -v a="$SUMMARY_MARKER" -v b="$CATCHUP_MARKER" -v c="$VERIFY_MARKER" \
+		'!(!/^[ \t]*#/ && $(NF - 1) == "#" && ($NF == a || $NF == b || $NF == c))' "$_xc" >"$_xc.new"
+	verify_cron_line >>"$_xc.new"
 	if [ -n "$G_summary_time" ] && [ -n "$G_notify_url$G_notify_email" ] && hhmm_ok "$G_summary_time"; then
 		printf '%s %s * * * %s summary --send >/dev/null # %s\n' "$(strip0 "${G_summary_time#*:}")" \
 			"$(strip0 "${G_summary_time%:*}")" "$(cron_cmd_prefix)" "$SUMMARY_MARKER" >>"$_xc.new"
@@ -48,7 +49,7 @@ cron_extras_refresh() {
 	crontab_write "$_xc.new"
 	_xr=$?
 	rm -f "$_xc" "$_xc.new"
-	[ "$_xr" -eq 0 ] && log INFO "crontab mis à jour (résumé, rattrapage)"
+	[ "$_xr" -eq 0 ] && log INFO "crontab mis à jour (résumé, rattrapage, test de restauration)"
 	return "$_xr"
 }
 

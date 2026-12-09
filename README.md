@@ -411,6 +411,22 @@ vaultsync restore site-web nas current                  # dossier choisi automat
 
 La restauration va **toujours dans un dossier neuf ou vide** : rien n'est écrasé, ni la source, ni un dossier existant. Sans dossier indiqué, c'est `restore/<job>-<date>` dans le dossier d'état (`/var/lib/vaultsync` pour root). L'archive est vérifiée (sha256), déchiffrée si besoin (la clé privée gpg doit être sur ce serveur), puis extraite. Le déroulement est dans le log `*.restore.log` du job. Compare ensuite, puis recopie toi-même ce dont tu as besoin. Pour un job sans destination nommée, la destination s'écrit `-`.
 
+### Tester automatiquement la restauration
+
+Une sauvegarde n'a de valeur que si elle se relit. Le **test de restauration** le vérifie sans rien toucher : pour chaque job et chaque destination, il prend la sauvegarde la plus récente et :
+- pour une **copie** (incrémentale ou complète), télécharge quelques fichiers tirés au hasard parmi ceux qui n'ont pas changé depuis la sauvegarde, et les compare octet par octet à l'original ;
+- pour une **archive**, la télécharge, contrôle sa somme sha256, la déchiffre si besoin, l'extrait, puis compare des fichiers de la même façon ;
+- pour des **exports de bases**, vérifie aussi que le `.sql.gz` est intact.
+
+Tout se passe dans un dossier temporaire, supprimé à la fin. Pour le lancer chaque semaine (aussi dans **Réglages → Sauvegardes**) :
+
+```ini
+[global]
+verify=sun 05:00      ; chaque dimanche à 5 h ; alerte (notify_url, notify_email) si un test échoue
+```
+
+À la main : `vaultsync verify` (tous les jobs actifs) ou `vaultsync verify site-web`, ou le bouton **Tester maintenant** sur la page du job, qui affiche aussi le dernier résultat. Un job sans sauvegarde réussie, ou une archive chiffrée dont la clé privée gpg n'est pas sur ce serveur, est signalé « non vérifié », pas en échec. Le détail est dans le log `*.verify.log` du job.
+
 Les sauvegardes sont aussi des fichiers ordinaires, lisibles avec les outils standard, même sans vaultsync. Voici l'organisation sur le serveur de destination :
 
 ```
@@ -466,6 +482,7 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `notify_on` | `failure` | `failure` ou `always` |
 | `summary_time` | | heure du résumé quotidien (`HH:MM`) |
 | `bwlimit` | `0` | débit maximal de chaque transfert, en Ko/s (0 : illimité ; sans effet avec smbclient) |
+| `verify` | | test de restauration hebdomadaire : `JOUR HH:MM` (ex. `sun 05:00`) ; vide : jamais |
 | `quiet_hours` | | plage `HH:MM-HH:MM` pendant laquelle aucune sauvegarde automatique ne démarre (ex. `08:00-18:00`, ou `22:00-06:00`) |
 | `catchup` | `yes` | au démarrage, lance les sauvegardes manquées pendant que la machine était éteinte |
 
@@ -550,6 +567,7 @@ vaultsync [options] <commande> [arguments]
 | `check` | valide la configuration |
 | `restore list <job>` | points de restauration de chaque destination |
 | `restore <job> <dest> <point> [dossier]` | restaure dans un dossier neuf (rien n'est écrasé) |
+| `verify [--send] [job]` | test de restauration : relit des fichiers de la dernière sauvegarde et les compare aux originaux (code 9 si une sauvegarde est illisible ; `--send` : alerte en cas d'échec) |
 | `usage [--porcelain] [job]` | espace occupé par chaque sauvegarde sur chaque destination, place libre, évolution sur 7 jours |
 | `catchup` | lance une fois chaque job installé dont l'horaire prévu est passé sans exécution |
 | `summary [--send]` | résumé de toutes les sauvegardes ; `--send` l'envoie par les notifications |
@@ -623,7 +641,7 @@ vaultsync web enable          # la relancer à chaque démarrage du serveur
 
 Elle permet de :
 - créer, modifier et supprimer une sauvegarde ou une destination (SSH, SMB, SFTP, FTPS), même sans configuration au départ ;
-- restaurer une sauvegarde dans un dossier neuf ;
+- restaurer une sauvegarde dans un dossier neuf, et tester qu'elle se relit (test de restauration) ;
 - voir l'espace occupé par chaque sauvegarde, la place libre et l'évolution sur 7 jours ;
 - régler les alertes (ntfy, webhook, e-mail) et les tester, changer les réglages généraux et ton mot de passe ;
 - voir les jobs, leur dernier résultat, leurs paramètres et leurs logs (filtres par niveau et par texte) ;
@@ -725,6 +743,7 @@ lib/vaultsync/
   setup.sh                  assistant, clé SSH
   dest.sh                   destinations nommées, clé d'hôte épinglée, chevauchements
   usage.sh                  espace occupé sur les destinations (mesure, historique)
+  verify.sh                 test de restauration (relecture et comparaison)
   catchup.sh                rattrapage au démarrage, lignes cron annexes
   db.sh                     export des bases MariaDB/MySQL et PostgreSQL avant la sauvegarde
   summary.sh                résumé quotidien et sa ligne cron
@@ -764,6 +783,7 @@ sh tests/lint.sh                         # shellcheck
 | `setup-tests` | assistant, clé SSH |
 | `web-tests` | comptes et rôles (droits vérifiés côté serveur), serveur, scénario HTTP complet, création et modification en HTTPS, démarrage au boot, page statique |
 | `dest-tests` | destinations : validation, plusieurs destinations, secrets, clé d'hôte (vrai sshd), assistant |
+| `verify-tests` | test de restauration : copie, archive, SMB réel, altérations détectées, alerte, ligne cron |
 | `db-tests` | bases : exports MariaDB et PostgreSQL réels, échecs (mot de passe, base absente), restauration, édition |
 
 Non couvert automatiquement : rsync sur SSH contre un vrai `sshd` (un faux `ssh` simule les réponses ; SFTP et la clé d'hôte épinglée, eux, sont testés contre un vrai `sshd`), un vrai montage CIFS, la saisie masquée sur un vrai terminal, `ssh-copy-id` réel et l'installation réelle de paquets.

@@ -8,7 +8,7 @@
 
 EDIT_JOB_KEYS='destinations source mode schedule retention_days delete exclude gpg gpg_recipient retries retry_delay retry_backoff job_timeout min_free_mb db_type db_names db_host db_port db_user db_password'
 EDIT_DEST_KEYS='protocol host user port smb_share tls_verify host_key encrypt gpg_recipient password domain'
-EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours'
+EDIT_GLOBAL_KEYS='max_parallel queue_timeout log_retention_days web_bind notify_url notify_email notify_on summary_time catchup bwlimit quiet_hours verify'
 
 edit_read() { # clés_autorisées -> variables E_cle ; E_KEYS = clés reçues
 	E_KEYS=''
