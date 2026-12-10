@@ -246,6 +246,12 @@ echo v4 >"$SRC/a.txt"
 code 'smb auto : run 2' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j
 ok 'smb auto : a.txt mis à jour' test "$(cat "$TMP/share/rt/current/a.txt")" = v4
 ok 'smb auto : ancienne version dans history (incrémental)' grep -qx v1 "$TMP/share/rt"/history/*/a.txt
+code 'smb auto : points de restauration (partage monté)' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" restore list j
+ok 'smb auto : current listé' grep -q current "$TMP/out"
+code 'smb auto : restauration' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" restore j - current "$TMP/r-auto"
+ok 'smb auto : fichier restauré' test "$(cat "$TMP/r-auto/a.txt" 2>/dev/null)" = v4
+code 'smb auto : test de restauration' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" verify j
+ok 'smb auto : démonté après restauration et test' test ! -s "$TMP/mounted"
 mkdir -p "$MP/999999-1"
 aconf "secrets_file=$TMP/badsec"
 code 'smb auto : mauvais mot de passe -> 10' 10 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j

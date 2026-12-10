@@ -33,6 +33,11 @@ restore_open() { # prépare la connexion de la destination chargée
 	for _dep in $(engine_deps); do
 		command -v "$_dep" >/dev/null 2>&1 || die "$E_DEPS" "$_dep n'est pas installé : lancez « $PROG deps »"
 	done
+	# partage SMB monté par vaultsync : monté ici aussi (restauration, test de
+	# restauration, rangement), démonté à la sortie par cleanup
+	if [ "$ENGINE" = rsync ] && smb_auto; then
+		smb_automount || die "$?" "partage //$J_host/$J_smb_share impossible à monter, voir le log"
+	fi
 	return 0
 }
 
