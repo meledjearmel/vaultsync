@@ -1,5 +1,7 @@
 # vaultsync-web : formulaires (jobs, destinations, réglages)
 # Les champs inutiles sont masqués en CSS selon le choix fait (pas de JavaScript).
+import re
+
 from ui import DAYS, btn_class, esc
 
 MODES = (("incremental", "Incrémental : seuls les changements"), ("archive", "Archive compressée"),
@@ -61,6 +63,88 @@ def schedule_from(d):
             "cron": "cron " + d.get("cron", "")}.get(freq, "")
 
 
+# --- modes par jour : une ligne par type de sauvegarde, une case par jour ---
+MODE_KINDS = (("incremental", "Incrémental", "seuls les fichiers modifiés"), ("full", "Copie complète", "dossier complet daté"),
+              ("archive", "Archive", "fichier .tar.gz compressé"))
+DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DAY_SHORT = ("Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim")
+
+
+def day_index(d):
+    if d in DAY_KEYS:
+        return DAY_KEYS.index(d)
+    return int(d) - 1 if d in ("1", "2", "3", "4", "5", "6", "7") else None
+
+
+def mode_days(spec):
+    """mode -> ensemble des jours (0 = lundi) ; None si la valeur n'est pas représentable."""
+    out = {m[0]: set() for m in MODE_KINDS}
+    for e in filter(None, (x.strip() for x in spec.split(","))):
+        m, _, days = e.partition("@")
+        if m not in out:
+            return None
+        if not days:
+            out[m].update(range(7))
+            continue
+        for part in days.split("+"):
+            a, _, b = part.partition("-")
+            ia, ib = day_index(a), day_index(b or a)
+            if ia is None or ib is None:
+                return None
+            i = ia
+            while True:
+                out[m].add(i)
+                if i == ib:
+                    break
+                i = (i + 1) % 7
+    return out
+
+
+def days_spec(idx):
+    """[0, 1, 2, 4] -> mon-wed+fri"""
+    runs, start = [], None
+    for i in range(8):
+        if i < 7 and i in idx:
+            start = i if start is None else start
+        elif start is not None:
+            runs.append(DAY_KEYS[start] if start == i - 1 else "%s-%s" % (DAY_KEYS[start], DAY_KEYS[i - 1]))
+            start = None
+    return "+".join(runs)
+
+
+def mode_grid(spec, prefix):
+    md = mode_days(spec) or {m[0]: set() for m in MODE_KINDS}
+    head = "".join('<th scope="col">%s</th>' % d for d in DAY_SHORT)
+    rows = ""
+    for m, label, hint in MODE_KINDS:
+        cells = "".join('<td><input type="checkbox" name="%s_%s_%s" value="yes"%s aria-label="%s le %s"></td>'
+                        % (prefix, m, k, " checked" if i in md[m] else "", esc(label), DAYS[k]) for i, k in enumerate(DAY_KEYS))
+        rows += '<tr><th scope="row">%s<small class="sub">%s</small></th>%s</tr>' % (esc(label), esc(hint), cells)
+    return ('<input type="hidden" name="%s_form" value="1"><div class="mode-wrap"><table class="modes"><thead><tr><td></td>%s</tr></thead>'
+            '<tbody>%s</tbody></table></div>') % (prefix, head, rows)
+
+
+def mode_fields(spec):
+    md = mode_days(spec)
+    if md is None:
+        return field("Mode", text("mode", spec, "required"), "Forme : incremental@mon-sat,archive@sun")
+    return ('<fieldset class="field"><legend>Type de sauvegarde selon le jour</legend>%s'
+            '<small class="sub">Coche un ou plusieurs types par jour : ils sont faits l’un après l’autre à chaque passage. '
+            'Exemple : incrémental du lundi au samedi, archive le dimanche. Un jour sans case cochée : pas de sauvegarde ce jour-là. '
+            'Vers un partage SMB sans montage : archive ou copie complète uniquement.</small></fieldset>') % mode_grid(spec, "md")
+
+
+def mode_from(d, prefix="md", default=None):
+    if prefix + "_form" not in d:
+        return d.get("mode", "") if default is None else default
+    parts = []
+    for m, _, _ in MODE_KINDS:
+        idx = [i for i, k in enumerate(DAY_KEYS) if d.get("%s_%s_%s" % (prefix, m, k)) == "yes"]
+        if idx:
+            parts.append(m if len(idx) == 7 else "%s@%s" % (m, days_spec(idx)))
+    return ",".join(parts)
+
+
 # --- destinations d'un job : nom:dossier:mode, séparées par des virgules ---
 def targets_parse(spec):
     """dict nom -> (dossier, mode), ou None si une destination y figure deux fois."""
@@ -69,7 +153,7 @@ def targets_parse(spec):
         name, path, mode = (part.split(":") + ["", ""])[:3]
         if name in out:
             return None
-        out[name] = (path, mode.replace("+", ","))
+        out[name] = (path, re.sub(r"\+(?=incremental|archive|full)", ",", mode))
     return out
 
 
@@ -81,9 +165,13 @@ def targets_fields(spec, dests):
     for d in dests:
         n = d["name"]
         path, mode = cur.get(n, ("", ""))
+        if mode_days(mode) is None:  # valeur écrite à la main, non représentable en grille
+            own_mode = select("m_" + n, (("", "Mode du job"),) + MODES, mode, 'aria-label="Mode pour %s"' % esc(n))
+        else:
+            own_mode = ('<details class="own-mode"%s><summary>Type de sauvegarde propre à %s</summary>%s%s</details>'
+                        % (" open" if mode else "", esc(n), check("mo_" + n, "Ne pas suivre le type du job", bool(mode)), mode_grid(mode, "mt_" + n)))
         rows += '<div class="target-row">%s%s%s</div>' % (
-            check("d_" + n, n, n in cur), text("p_" + n, path, 'placeholder="Dossier (vide : nom du job)" aria-label="Dossier sur %s"' % esc(n)),
-            select("m_" + n, (("", "Mode du job"),) + MODES, mode, 'aria-label="Mode pour %s"' % esc(n)))
+            check("d_" + n, n, n in cur), text("p_" + n, path, 'placeholder="Dossier (vide : nom du job)" aria-label="Dossier sur %s"' % esc(n)), own_mode)
     return '<fieldset class="field"><legend>Destinations</legend>%s</fieldset>' % rows
 
 
@@ -93,7 +181,8 @@ def targets_from(d, dests):
     out = []
     for n in (x["name"] for x in dests):
         if d.get("d_" + n) == "yes":
-            part = [n, d.get("p_" + n, ""), d.get("m_" + n, "").replace(",", "+")]
+            m = (mode_from(d, "mt_" + n, "") if d.get("mo_" + n) == "yes" else "") if "mt_%s_form" % n in d else d.get("m_" + n, "")
+            part = [n, d.get("p_" + n, ""), m.replace(",", "+")]
             while part[-1] == "":
                 part.pop()
             out.append(":".join(part))
@@ -108,7 +197,7 @@ def job_form(hidden, name, v, dests, new, own):
         '<input type="hidden" name="name" value="%s">' % esc(name)
     body += field("Dossier à sauvegarder", text("source", v.get("source", ""), 'required pattern="/.*" placeholder="/var/www/site"'), "Chemin complet sur ce serveur")
     body += '<p class="sub">Ce job a sa propre connexion : elle se modifie avec vaultsync setup.</p>' if own else targets_fields(v.get("destinations", ""), dests)
-    body += field("Mode", select("mode", MODES, v["mode"]), "Vers un partage SMB : archive ou copie complète uniquement")
+    body += mode_fields(v["mode"])
     body += schedule_fields(v["schedule"])
     body += field("Conserver pendant (jours)", text("retention_days", v["retention_days"], 'type="number" min="0" required'), "0 : ne jamais supprimer")
     body += field("Exclure", text("exclude", v.get("exclude", ""), 'placeholder="*.tmp, cache/"'), "Motifs séparés par des virgules")
@@ -149,7 +238,7 @@ def db_fields(v):
 def job_values(d, dests, own):
     v = {k: d.get(k, "") for k in ("source", "mode", "retention_days", "exclude", "retries", "retry_delay", "job_timeout", "min_free_mb", "gpg_recipient",
                                    "db_type", "db_names", "db_host", "db_port", "db_user", "db_password")}
-    v.update({k: yes(d, k) for k in ("delete", "retry_backoff", "gpg")}, schedule=schedule_from(d))
+    v.update({k: yes(d, k) for k in ("delete", "retry_backoff", "gpg")}, schedule=schedule_from(d), mode=mode_from(d))
     if not own:
         v["destinations"] = targets_from(d, dests)
     return v

@@ -126,6 +126,14 @@ for _ in range(30):
         break
 check("fichiers restaurés depuis la page", os.path.isdir(inner) and sorted(os.listdir(inner)) == sorted(os.listdir(SRC)))
 check("restauration visible dans les exécutions", "(restore)" in req("/job?name=docs")[1])
+grid = {k: v for k, v in job.items() if k not in ("mode", "new")}
+grid.update({"md_form": "1", "md_full_mon": "yes", "md_full_tue": "yes", "md_full_wed": "yes",
+             "md_archive_thu": "yes", "md_full_fri": "yes", "md_archive_sun": "yes", "md_archive_wed": "yes"})
+st, body = req("/job/save", grid)
+check("combinaison de modes libre", st == 200 and "mode=full@mon-wed+fri,archive@wed-thu+sun" in conf(), body)
+st, body = req("/job/edit?name=docs")
+check("grille des modes relue", 'name="md_archive_sun" value="yes" checked' in body and 'name="md_full_thu" value="yes" checked' not in body, body[:300])
+check("aucun type coché refusé", req("/job/save", {k: v for k, v in grid.items() if not k.startswith("md_") or k == "md_form"})[0] == 400)
 check("bouton dupliquer", "Dupliquer ce job" in req("/job?name=docs")[1])
 st, body = req("/job/copy", {"name": "docs", "new_name": "docs2"})
 check("job dupliqué depuis la page", st == 200 and "[docs2]" in conf() and "enabled=no" in conf().split("[docs2]")[1], body)

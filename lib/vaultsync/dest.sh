@@ -6,7 +6,8 @@
 # clé d'hôte). Un job l'utilise avec son propre dossier :
 #   destinations=nas:/serveurs/web, offsite:/web:archive@sun
 # forme NOM[:CHEMIN[:MODE]] ; dans MODE, « + » sépare les parties
-# (incremental@mon-sat+archive@sun) car « , » sépare les destinations.
+# (incremental@mon-sat+archive@sun) car « , » sépare les destinations ; entre
+# deux jours, « + » garde son sens habituel (full@mon+thu+archive@sun).
 #
 # Sécurité :
 # - aucun secret dans la configuration : fichier secrets/NOM (dossier 700,
@@ -82,7 +83,8 @@ targets_of() {
 		name = f[1]; path = (n >= 2 ? f[2] : ""); mode = (n >= 3 ? f[3] : "")
 		if (name !~ /^[A-Za-z0-9_-]+$/) { print "nom de destination invalide : " name > "/dev/stderr"; bad = 1; next }
 		if (path == "") path = job
-		gsub(/\+/, ",", mode)
+		# « + » devant un mode sépare deux parties ; ailleurs il sépare des jours
+		gsub(/\+incremental/, ",incremental", mode); gsub(/\+archive/, ",archive", mode); gsub(/\+full/, ",full", mode)
 		printf "%s\t%s\t%s\n", name, path, mode
 	}
 	END { exit bad }'

@@ -249,7 +249,19 @@ schedule=daily 02:30
 retention_days=30
 ```
 
-Chaque nuit, seuls les fichiers modifiés partent dans `current/`. Le dimanche, une archive `tar.gz` complète est créée. `full@1` donnerait une copie complète le 1er de chaque mois.
+Chaque nuit, seuls les fichiers modifiés partent dans `current/`. Le dimanche, une archive `tar.gz` complète est créée.
+
+**Composer ses propres combinaisons.** Chaque partie est `type@jours`, les parties sont séparées par `,` ; les jours sont `mon` à `sun` (ou `1` à `7`, lundi = 1), une plage `mon-fri`, une liste `mon+thu`. Un type sans jours tourne tous les jours. Plusieurs types le même jour sont faits l'un après l'autre.
+
+| Je veux… | `mode=` |
+|---|---|
+| incrémental tous les jours, et en plus une archive le dimanche | `incremental,archive@sun` |
+| incrémental en semaine, copie complète le mercredi, archive le week-end | `incremental@mon-fri,full@wed,archive@sat-sun` |
+| copie complète lundi et jeudi seulement | `full@mon+thu` |
+
+Pour une destination, `,` sépare déjà les destinations : on écrit les parties avec `+` (`offsite:/web:full@mon+thu+archive@sun`).
+
+Sur la page web, plus rien à écrire : dans la fiche du job, la grille « Type de sauvegarde selon le jour » a une ligne par type (incrémental, copie complète, archive) et une case par jour. Chaque destination peut avoir sa propre grille (« Type de sauvegarde propre à… »), sinon elle suit celle du job.
 
 ### Être prévenu en cas d'échec
 

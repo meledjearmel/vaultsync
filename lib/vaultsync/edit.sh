@@ -72,6 +72,7 @@ job_copy() {
 		_tl=$(targets_of "$J_destinations") || die "$E_CONFIG" "destinations illisibles dans le job $1"
 		while IFS='	' read -r _tn _tp _tm; do
 			[ -n "$_tn" ] || continue
+			_tm=$(printf '%s' "$_tm" | tr ',' '+')
 			_nd="$_nd${_nd:+,}$_tn:$(job_copy_path "$_tp" "$1" "$2")${_tm:+:$_tm}"
 		done <<EOF
 $_tl

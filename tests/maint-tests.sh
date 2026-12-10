@@ -133,7 +133,7 @@ secrets_file=$TMP/conf/secrets/nas
 
 [docs]
 source=$TMP/src
-destinations=nas:/srv/docs,off:/web:archive
+destinations=nas:/srv/docs,off:/web:full@mon+thu+archive@sun
 mode=archive
 schedule=daily 03:00
 exclude=*.tmp
@@ -162,13 +162,13 @@ sec() { awk -v s="[$1]" '$0 == s { f = 1; next } /^\[/ { f = 0 } f' "$VAULTSYNC_
 code 'job copy' 0 vs job copy docs docs2
 ok 'copie : message' grep -q 'désactivé' "$TMP/out"
 sec docs2 >"$TMP/out"
-ok 'copie : dossiers changés, modes gardés' grep -qx 'destinations=nas:/srv/docs2,off:/web-docs2:archive' "$TMP/out"
+ok 'copie : dossiers changés, modes gardés' grep -qx 'destinations=nas:/srv/docs2,off:/web-docs2:full@mon+thu+archive@sun' "$TMP/out"
 sec docs2 >"$TMP/out"
 ok 'copie : désactivée' grep -qx 'enabled=no' "$TMP/out"
 ok 'copie : réglages repris' grep -qx 'exclude=\*.tmp' "$TMP/out"
 ok 'copie : planification reprise' grep -qx 'schedule=daily 03:00' "$TMP/out"
 sec docs >"$TMP/out"
-ok 'copie : original intact' grep -qx 'destinations=nas:/srv/docs,off:/web:archive' "$TMP/out"
+ok 'copie : original intact' grep -qx 'destinations=nas:/srv/docs,off:/web:full@mon+thu+archive@sun' "$TMP/out"
 code 'copie : configuration valide' 0 vs check
 code 'job copy : connexion propre' 0 vs job copy own own2
 sec own2 >"$TMP/out"
