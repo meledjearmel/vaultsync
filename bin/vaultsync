@@ -126,6 +126,7 @@ Commandes :
   web passwd [user]     crée ou change un compte de la page web
   web static            génère la page HTML statique (repli sans python3)
   job rm <job>          supprime un job et sa tâche cron
+  db probe              teste la connexion à une base et liste ses bases (cle=valeur sur l'entrée standard)
   job copy <job> <nouveau>  duplique un job (mêmes réglages, autre dossier, désactivé)
   enable|disable <job>  active ou désactive un job
   show <job>            affiche les paramètres du job (secrets masqués)
@@ -191,6 +192,7 @@ main() {
 	usage) cmd_usage "$@" ;;
 	verify) cmd_verify "$@" ;;
 	restore-db) cmd_restore_db "$@" ;;
+	db) cmd_db "$@" ;;
 	config) cmd_config "$@" ;;
 	self-update) cmd_self_update "$@" ;;
 	web) cmd_web "$@" ;;

@@ -129,6 +129,8 @@ cmd_job() {
 		for _ek in $E_KEYS; do
 			[ "$_ek" = db_password ] || eval "J_$_ek=\$E_$_ek"
 		done
+		# sauvegarde de bases sans dossier choisi : dossier d'exports propre au job
+		[ -n "$J_db_type" ] && [ -z "$J_source" ] && J_source=$STATE_DIR/db-exports/$1
 		_dsf=''
 		if [ -z "$J_db_type" ] || [ -z "$J_db_user" ]; then
 			J_db_secrets_file=''

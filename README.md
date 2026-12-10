@@ -412,7 +412,19 @@ retry_backoff=yes       ; 5 min, puis 10, puis 20
 
 ### Sauvegarder des bases de données
 
-Un job peut exporter des bases MariaDB/MySQL ou PostgreSQL juste avant chaque sauvegarde (aussi dans la section **Base de données** du formulaire d'un job, sur la page web). Son `source` devient le dossier des exports : prends un dossier réservé à cet usage, que vaultsync crée en mode 700.
+Un job peut exporter des bases MariaDB/MySQL ou PostgreSQL juste avant chaque sauvegarde. Son `source` est le dossier des exports, créé en mode 700. S'il n'est pas indiqué, vaultsync prend un dossier propre au job : `db-exports/NOM_DU_JOB` dans son dossier d'état.
+
+**Depuis la page web** : **Nouvelle sauvegarde → Bases de données**. Ce formulaire est séparé de celui des fichiers : pas de dossier à choisir, pas d'exclusions.
+1. Saisis le type, le serveur (vide : ce serveur), l'utilisateur et le mot de passe.
+2. **Tester la connexion et charger les bases** : vaultsync se connecte et affiche les bases du serveur (les bases système sont masquées), ou la cause d'un refus (mot de passe, serveur injoignable).
+3. Coche les bases à sauvegarder, ou **Toutes les bases, y compris celles créées plus tard**.
+
+Chaque base cochée est exportée dans son propre fichier et se restaure seule.
+
+En ligne de commande, le même test : `printf 'db_type=mysql
+db_user=sauvegarde
+db_password=...
+' | vaultsync db probe` liste les bases.
 
 ```ini
 [bases]

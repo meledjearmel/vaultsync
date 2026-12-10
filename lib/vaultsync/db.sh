@@ -168,6 +168,51 @@ db_dump_all() {
 	return 0
 }
 
+# --- Test de connexion et liste des bases (page web) -------------------------
+# db probe : paramètres sur l'entrée standard (db_type, db_host, db_port,
+# db_user, db_password ; job=NOM pour reprendre le mot de passe enregistré).
+# Sortie : une base par ligne, bases système exclues.
+cmd_db() {
+	[ "${1:-}" = probe ] || die "$E_USAGE" "usage : $PROG db probe (paramètres cle=valeur sur l'entrée standard)"
+	job_load '' 2>/dev/null
+	E_db_password='' E_job=''
+	edit_read 'db_type db_host db_port db_user db_password job'
+	for _ek in $E_KEYS; do
+		case $_ek in db_password | job) ;; *) eval "J_$_ek=\$E_$_ek" ;; esac
+	done
+	[ -n "$J_db_type" ] || die "$E_CONFIG" "choisissez le type de base (MariaDB/MySQL ou PostgreSQL)"
+	VALID_ERRS=0 CUR_JOB=db
+	db_validate
+	[ "$VALID_ERRS" -eq 0 ] || exit "$E_CONFIG"
+	db_tools 2>/dev/null || die "$E_DEPS" "client $J_db_type absent sur le serveur : lancez « $PROG deps »"
+	DB_WORK=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync-db.XXXXXX") || die "$E_GENERIC" "mktemp impossible"
+	trap 'rm -rf "$DB_WORK"' EXIT
+	chmod 700 "$DB_WORK"
+	J_db_secrets_file=''
+	if [ -n "$E_db_password" ]; then
+		(umask 077 && printf 'password=%s\n' "$E_db_password" >"$DB_WORK/secret")
+		J_db_secrets_file=$DB_WORK/secret
+	elif [ -n "$E_job" ] && [ -n "$J_db_user" ]; then
+		valid_name "$E_job" || die "$E_USAGE" "nom de job invalide"
+		_pf=$(secrets_default "db-$E_job")
+		[ -f "$_pf" ] && J_db_secrets_file=$_pf
+	fi
+	# db_prepare crée son propre dossier de travail : l'ancien (mot de passe saisi) est retiré
+	_pw=$DB_WORK
+	db_prepare >/dev/null 2>&1 || { rm -rf "$_pw"; die "$E_PRECHECK" "mot de passe illisible"; }
+	rm -rf "$_pw"
+	trap 'rm -rf "$DB_WORK"' EXIT
+	if ! _dbs=$(db_list 2>"$DB_WORK/err"); then
+		_e=$(head -n 3 "$DB_WORK/err" | tr '\n' ' ')
+		case $_e in
+		*"ccess denied"* | *"authentication failed"* | *"password"*) die "$E_AUTH" "connexion refusée : utilisateur ou mot de passe incorrect ($_e)" ;;
+		*) die "$E_TRANSFER" "connexion impossible : $_e" ;;
+		esac
+	fi
+	printf '%s\n' "$_dbs" | sed -e 's/^ *//' -e 's/ *$//' | grep -v -x -e '' -e mysql -e information_schema -e performance_schema -e sys -e postgres
+	return 0
+}
+
 db_cleanup() { [ -n "${DB_WORK:-}" ] && rm -rf "$DB_WORK"; DB_WORK=''; }
 
 # --- Restauration d'une base, toujours dans une base NEUVE ----------------------

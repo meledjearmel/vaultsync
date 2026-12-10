@@ -116,6 +116,9 @@ fieldset{margin:0;padding:0;border:0;min-width:0}legend{padding:0;margin-bottom:
 .modes tbody tr+tr{border-top:1px solid var(--line)}
 .modes input{width:1.125rem;height:1.125rem;accent-color:var(--accent);cursor:pointer}
 .mode-wrap{overflow-x:auto}
+.choices{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))}
+.choice{text-decoration:none;color:inherit}.choice:hover{border-color:var(--accent)}
+.db-picks{display:grid;gap:.5rem;grid-template-columns:repeat(auto-fill,minmax(12rem,1fr));font-weight:400}
 .own-mode summary{font-weight:400;font-size:.875rem}
 .own-mode[open]{display:grid;gap:.5rem}
 .target-row{display:grid;gap:.5rem;padding:.5rem 0;font-weight:400}

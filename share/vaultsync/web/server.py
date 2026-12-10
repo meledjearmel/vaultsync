@@ -295,7 +295,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/dests":
             return self.dests_page(sess)
         if url.path == "/job/new":
-            return self.job_edit(sess, "", {}, new=True)
+            if q.get("kind") not in ("files", "db"):
+                return self.job_kind_page(sess)
+            return self.job_edit(sess, "", {}, new=True, kind=q["kind"])
         if url.path == "/job/edit":
             return self.job_edit(sess, q.get("name", ""))
         if url.path == "/dest/new":
@@ -566,7 +568,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rc, out, err = vs(args, timeout=60)
         return dict(l.split("=", 1) for l in out.splitlines() if re.match(r"[a-z_]+=", l)) if rc == 0 else None
 
-    def job_edit(self, sess, name, values=None, new=False, error=""):
+    def job_kind_page(self, sess):
+        def choice(kind, title, text):
+            return ('<a class="card stack p-6 choice" href="/job/new?kind=%s"><strong>%s</strong><span class="sub">%s</span></a>' % (kind, esc(title), esc(text)))
+        self.page("Nouvelle sauvegarde", '<div class="choices">%s%s</div>' % (
+            choice("files", "Fichiers et dossiers", "Un dossier de ce serveur : site web, documents, configuration…"),
+            choice("db", "Bases de données", "MariaDB / MySQL ou PostgreSQL : chaque base choisie est exportée dans son propre fichier, puis envoyée.")), sess)
+
+    def job_edit(self, sess, name, values=None, new=False, error="", kind=None, dbs=None, probe=None):
         dests = self.dests()
         if new and not dests:
             return self.page("Nouvelle sauvegarde", card("", '<div class="stack p-6"><p>Indique d\'abord où envoyer les sauvegardes.</p><p><a class="%s" href="/dest/new">Ajouter une destination</a></p></div>'
@@ -576,20 +585,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if saved is None:
                 return self.page("Job inconnu", result_box(False, "Ce job n'existe pas."), sess, 404)
             values = dict(saved, **(values or {}))
+            kind = kind or ("db" if saved.get("db_type") else "files")
+        kind = kind if kind in ("files", "db") else "files"
         own = not new and not saved.get("destinations")
-        self.page("Nouvelle sauvegarde" if new else "Modifier %s" % name,
-                  (result_box(False, error) if error else "") + forms.job_form(self.csrf_field(sess), name, values, dests, new, own),
+        title = ("Nouvelle sauvegarde de bases de données" if kind == "db" else "Nouvelle sauvegarde de fichiers") if new else "Modifier %s" % name
+        self.page(title, (result_box(False, error) if error else "") +
+                  forms.job_form(self.csrf_field(sess), name, values, dests, new, own, kind, dbs, probe),
                   sess, 400 if error else 200)
+
+    def db_probe(self, sess, data):
+        name, new = data.get("name", ""), data.get("new") == "1"
+        own = not new and not (self.show_values(["show", name]) or {}).get("destinations") if NAME_RE.match(name) else False
+        values = forms.job_values(dict(data, kind="db"), self.dests(), own)
+        params = {k: values.get(k, "") for k in ("db_type", "db_host", "db_port", "db_user", "db_password")}
+        if not new and NAME_RE.match(name):
+            params["job"] = name
+        rc, out, err = vs(["db", "probe"], 60, params)
+        if rc != 0:
+            return self.job_edit(sess, name, values, new, kind="db", dbs=None, probe=(False, messages(err)))
+        dbs = [l.strip() for l in out.splitlines() if l.strip()]
+        msg = "Connexion réussie : %d base(s) trouvée(s). Coche celles à sauvegarder." % len(dbs) if dbs else "Connexion réussie, mais aucune base à sauvegarder sur ce serveur."
+        self.job_edit(sess, name, values, new, kind="db", dbs=dbs, probe=(True, msg))
 
     def job_save(self, sess, data):
         name, new = data.get("name", ""), data.get("new") == "1"
         own = not new and not (self.show_values(["show", name]) or {}).get("destinations") if NAME_RE.match(name) else False
         values = forms.job_values(data, self.dests(), own)
+        kind = "db" if data.get("kind") == "db" else "files"
         if not NAME_RE.match(name):
-            return self.job_edit(sess, name, values, new, "Nom invalide : lettres, chiffres, _ et - uniquement.")
+            return self.job_edit(sess, name, values, new, "Nom invalide : lettres, chiffres, _ et - uniquement.", kind)
+        if kind == "db" and not values.get("db_names"):
+            return self.job_edit(sess, name, values, new, "Coche au moins une base (ou « Toutes les bases »).", kind)
         rc, _, err = vs(["job", "put"] + (["--new"] if new else []) + [name], 60, values)
         if rc != 0:
-            return self.job_edit(sess, name, values, new, messages(err))
+            return self.job_edit(sess, name, values, new, messages(err), kind)
         self.log_message("job %s enregistré par %r", name, sess["user"])
         self.redirect("/job?name=" + name)
 
@@ -923,7 +952,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_dest_test(sess, data)
         if path in ("/job/delete", "/dest/delete"):
             return self.do_delete(sess, data, path.split("/")[1])
-        handler = {"/job/save": self.job_save, "/job/copy": self.job_copy, "/dest/save": self.dest_save,
+        handler = {"/job/save": self.job_save, "/job/copy": self.job_copy, "/job/db-probe": self.db_probe, "/dest/save": self.dest_save,
                    "/settings": self.settings_save, "/password": self.password_save,
                    "/alerts": self.alerts_save, "/config/import": self.config_import, "/update": self.update, "/job/restore": self.restore_start, "/job/restore-db": self.restore_db_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
         if handler:

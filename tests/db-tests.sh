@@ -201,5 +201,32 @@ ok 'secret toujours référencé' grep -q "^db_secrets_file=$_sf" "$VAULTSYNC_CO
 check 'job w lancé' 0 vs run w
 ok 'deux bases envoyées' test -s "$TMP/remote/w/current/blog.sql.gz"
 
+# --- test de connexion et liste des bases (page web) ---
+printf 'db_type=mysql\ndb_user=tester\ndb_password=testpass\n' >"$TMP/in"
+check 'db probe mysql' 0 vs db probe <"$TMP/in"
+contains 'bases listées' '^shop$'
+contains 'bases listées (2)' '^blog$'
+ok 'bases système masquées' sh -c '! grep -qx -e information_schema -e mysql -e performance_schema "$1"' _ "$TMP/out"
+printf 'db_type=mysql\ndb_user=tester\ndb_password=faux\n' >"$TMP/in"
+check 'db probe : mauvais mot de passe -> 10' 10 vs db probe <"$TMP/in"
+contains 'cause expliquée' 'mot de passe incorrect'
+printf 'db_type=mysql\ndb_user=tester\njob=w\n' >"$TMP/in"
+check 'db probe : mot de passe enregistré du job' 0 vs db probe <"$TMP/in"
+contains 'liste avec le secret du job' '^shop$'
+printf 'db_type=postgres\ndb_host=127.0.0.1\ndb_user=tester\ndb_password=testpass\n' >"$TMP/in"
+check 'db probe postgres' 0 vs db probe <"$TMP/in"
+contains 'base postgres listée' '^app$'
+ok 'postgres : base système masquée' sh -c '! grep -qx postgres "$1"' _ "$TMP/out"
+printf 'db_type=oracle\n' >"$TMP/in"
+check 'db probe : type invalide -> 3' 3 vs db probe <"$TMP/in"
+printf 'db_type=mysql\ndb_host=127.0.0.1\ndb_port=1\ndb_user=tester\ndb_password=testpass\n' >"$TMP/in"
+check 'db probe : serveur injoignable -> 9' 9 vs db probe <"$TMP/in"
+ok 'aucun mot de passe laissé dans /tmp' sh -c '! grep -rqs testpass "${TMPDIR:-/tmp}"/vaultsync-db.* 2>/dev/null'
+printf 'destinations=loc:%s\ndb_type=mysql\ndb_names=shop\ndb_user=tester\ndb_password=testpass\n' "$TMP/remote/w2" >"$TMP/in"
+check 'job de bases sans dossier choisi' 0 vs job put --new w2 <"$TMP/in"
+ok 'dossier des exports automatique' grep -qx "source=$VAULTSYNC_STATE_DIR/db-exports/w2" "$VAULTSYNC_CONFIG"
+check 'job w2 lancé' 0 vs run w2
+ok 'export dans le dossier automatique' test -s "$VAULTSYNC_STATE_DIR/db-exports/w2/shop.sql.gz"
+
 printf '%s : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -2,7 +2,7 @@
 # Les champs inutiles sont masqués en CSS selon le choix fait (pas de JavaScript).
 import re
 
-from ui import DAYS, btn_class, esc
+from ui import DAYS, btn_class, esc, result_box
 
 MODES = (("incremental", "Incrémental : seuls les changements"), ("archive", "Archive compressée"),
          ("full", "Copie complète"), ("incremental@mon-sat,archive@sun", "Incrémental, et archive le dimanche"))
@@ -193,18 +193,26 @@ def targets_from(d, dests):
 
 
 # --- job ---
-def job_form(hidden, name, v, dests, new, own):
-    """own : job avec sa propre connexion, gérée sur le serveur"""
+# Deux formulaires : « files » (un dossier du serveur) et « db » (des bases de
+# données, exportées une par une dans un dossier propre au job).
+def job_form(hidden, name, v, dests, new, own, kind="files", dbs=None, probe=None):
+    """own : job avec sa propre connexion ; dbs : bases chargées par « Tester la connexion » ;
+    probe : (réussite, message) du dernier test"""
     v = dict(JOB_DEFAULTS if new else dict(JOB_DEFAULTS, schedule="", retention_days="0"), **v)
-    body = field("Nom", text("name", name, 'required pattern="[A-Za-z0-9_][A-Za-z0-9_-]{0,63}" autofocus'), "Lettres, chiffres, _ et -") if new else \
+    body = '<input type="hidden" name="kind" value="%s">' % kind
+    body += field("Nom", text("name", name, 'required pattern="[A-Za-z0-9_][A-Za-z0-9_-]{0,63}" autofocus'), "Lettres, chiffres, _ et -") if new else \
         '<input type="hidden" name="name" value="%s">' % esc(name)
-    body += field("Dossier à sauvegarder", text("source", v.get("source", ""), 'required pattern="/.*" placeholder="/var/www/site"'), "Chemin complet sur ce serveur")
+    if kind == "db":
+        body += db_fields(v, dbs, probe)
+    else:
+        body += field("Dossier à sauvegarder", text("source", v.get("source", ""), 'required pattern="/.*" placeholder="/var/www/site"'), "Chemin complet sur ce serveur")
     body += '<p class="sub">Ce job a sa propre connexion : elle se modifie avec vaultsync setup.</p>' if own else targets_fields(v.get("destinations", ""), dests)
     body += mode_fields(v["mode"])
     body += schedule_fields(v["schedule"])
     body += field("Conserver pendant (jours)", text("retention_days", v["retention_days"], 'type="number" min="0" required'), "0 : ne jamais supprimer")
-    body += field("Exclure", text("exclude", v.get("exclude", ""), 'placeholder="*.tmp, cache/"'), "Motifs séparés par des virgules")
-    body += check("delete", "Supprimer aussi de la copie les fichiers supprimés ici", v["delete"] in ("yes", "true", "on", "1"))
+    if kind != "db":
+        body += field("Exclure", text("exclude", v.get("exclude", ""), 'placeholder="*.tmp, cache/"'), "Motifs séparés par des virgules")
+        body += check("delete", "Supprimer aussi de la copie les fichiers supprimés ici", v["delete"] in ("yes", "true", "on", "1"))
     num = 'type="number" min="0" required'
     body += ('<details><summary>Réglages avancés</summary><div class="stack pt-4"><div class="fields">%s%s%s%s</div>%s%s%s</div></details>' % (
         field("Réessais", text("retries", v["retries"], num)), field("Délai entre réessais (s)", text("retry_delay", v["retry_delay"], num)),
@@ -213,35 +221,65 @@ def job_form(hidden, name, v, dests, new, own):
         check("retry_backoff", "Doubler le délai à chaque réessai", v["retry_backoff"] in ("yes", "true", "on", "1")),
         check("gpg", "Chiffrer les archives (gpg)", v["gpg"] in ("yes", "true", "on", "1")),
         field("Destinataire gpg", text("gpg_recipient", v.get("gpg_recipient", "")))))
-    body += db_fields(v)
     body += '<p class="sub">Les alertes exécutent des commandes : elles se règlent sur le serveur, avec vaultsync setup.</p>'
     return form("/job/save", hidden + ('<input type="hidden" name="new" value="1">' if new else ""), body, "Enregistrer",
                 "/" if new else "/job?name=" + name)
 
 
-DB_TYPES = (("", "Aucune : sauvegarder un dossier"), ("mysql", "MariaDB / MySQL"), ("postgres", "PostgreSQL"))
+DB_TYPES = (("mysql", "MariaDB / MySQL"), ("postgres", "PostgreSQL"))
+DB_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
-def db_fields(v):
-    has = bool(v.get("db_type"))
-    return ('<details%s><summary>Base de données</summary><div class="stack pt-4">'
-            '<p class="sub">Les bases sont exportées dans le « Dossier à sauvegarder » juste avant chaque sauvegarde '
-            '(choisissez un dossier réservé à ces exports, par exemple /var/backups/bases). '
-            'Sans utilisateur : connexion locale en administrateur.</p>%s%s<div class="fields">%s%s</div><div class="fields">%s%s</div></div></details>') % (
-        " open" if has else "",
-        field("Type", select("db_type", DB_TYPES, v.get("db_type", ""))),
-        field("Bases", text("db_names", v.get("db_names", ""), 'placeholder="all"'), "Noms séparés par des virgules ; vide : toutes"),
-        field("Serveur", text("db_host", v.get("db_host", ""), 'placeholder="local"'), "Vide : ce serveur"),
+def db_fields(v, dbs=None, probe=None):
+    saved = [n.strip() for n in v.get("db_names", "").split(",") if n.strip() and n.strip() != "all"]
+    every = v.get("db_names", "") in ("", "all")
+    names = [n for n in (dbs if dbs is not None else saved) if DB_NAME_RE.match(n)]
+    for n in saved:  # une base cochée mais absente du serveur reste visible
+        if n not in names and DB_NAME_RE.match(n):
+            names.append(n)
+    conn = ('<div class="fields">%s</div><div class="fields">%s%s</div><div class="fields">%s%s</div>') % (
+        field("Type", select("db_type", DB_TYPES, v.get("db_type") or "mysql")),
+        field("Serveur", text("db_host", v.get("db_host", ""), 'placeholder="ce serveur"'), "Vide : ce serveur"),
         field("Port", text("db_port", v.get("db_port", ""), 'type="number" min="1" max="65535" placeholder="par défaut"')),
-        field("Utilisateur", text("db_user", v.get("db_user", ""), 'autocomplete="off"')),
-        field("Mot de passe", text("db_password", "", 'type="password" autocomplete="new-password"'),
+        field("Utilisateur", text("db_user", v.get("db_user", ""), 'autocomplete="off"'), "Vide : administrateur local (root ou postgres)"),
+        field("Mot de passe", text("db_password", v.get("db_password", ""), 'type="password" autocomplete="new-password"'),
               "Vide : garder celui enregistré" if v.get("db_secrets_file") else ""))
+    test = '<div><button class="%s" formaction="/job/db-probe" formnovalidate>Tester la connexion et charger les bases</button></div>' % btn_class()
+    msg = ""
+    if probe:
+        msg = result_box(*probe)
+    if names:
+        picks = "".join(check("dbn_" + n, n, every or n in saved) for n in names)
+        listing = ('<input type="hidden" name="db_listed" value="%s">%s<div class="db-picks">%s</div>'
+                   '<small class="sub">Chaque base cochée est exportée dans son propre fichier et se restaure seule.</small>') % (
+            esc(",".join(names)), check("db_all", "Toutes les bases, y compris celles créées plus tard", every), picks)
+    else:
+        listing = ('<input type="hidden" name="db_listed" value="">%s<small class="sub">Teste la connexion pour choisir les bases une par une.</small>'
+                   % check("db_all", "Toutes les bases, y compris celles créées plus tard", True))
+    return ('<fieldset class="field"><legend>Connexion à la base de données</legend><div class="stack">%s%s%s</div></fieldset>'
+            '<fieldset class="field"><legend>Bases à sauvegarder</legend><div class="stack">%s</div></fieldset>') % (conn, test, msg, listing)
+
+
+def db_names_from(d):
+    """'all', liste séparée par des virgules, ou '' si rien n'est coché"""
+    if d.get("db_all") == "yes":
+        return "all"
+    listed = [n for n in d.get("db_listed", "").split(",") if DB_NAME_RE.match(n)]
+    return ",".join(n for n in listed if d.get("dbn_" + n) == "yes")
 
 
 def job_values(d, dests, own):
-    v = {k: d.get(k, "") for k in ("source", "mode", "retention_days", "exclude", "retries", "retry_delay", "job_timeout", "min_free_mb", "gpg_recipient",
-                                   "db_type", "db_names", "db_host", "db_port", "db_user", "db_password")}
-    v.update({k: yes(d, k) for k in ("delete", "retry_backoff", "gpg")}, schedule=schedule_from(d), mode=mode_from(d))
+    keys = ["mode", "retention_days", "retries", "retry_delay", "job_timeout", "min_free_mb", "gpg_recipient"]
+    if d.get("kind") == "db":
+        keys += ["db_type", "db_host", "db_port", "db_user", "db_password"]
+    else:
+        keys += ["source", "exclude"]
+    v = {k: d.get(k, "") for k in keys}
+    v.update({k: yes(d, k) for k in ("retry_backoff", "gpg")}, schedule=schedule_from(d), mode=mode_from(d))
+    if d.get("kind") == "db":
+        v["db_names"] = db_names_from(d)
+    else:
+        v["delete"] = yes(d, "delete")
     if not own:
         v["destinations"] = targets_from(d, dests)
     return v
