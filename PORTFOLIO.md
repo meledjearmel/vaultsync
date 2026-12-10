@@ -1,7 +1,7 @@
 # PORTFOLIO — VaultSync
 
 Fiche de mise en portfolio du projet. Tenue à jour pendant le développement ; un champ inconnu reste vide, rien n'est inventé.
-Dernière mise à jour : 2026-12-09.
+Dernière mise à jour : 2026-12-10.
 
 ## Identité
 - Nom : VaultSync
@@ -19,18 +19,27 @@ Dernière mise à jour : 2026-12-09.
 - Open source : oui
 
 ## Contexte et besoin
-Outil de sauvegarde planifiée pour serveurs Linux, installé sur le serveur source. Il crée et gère les tâches cron qui copient fichiers, dossiers et exports de bases de données vers un autre serveur, en SSH, SFTP, FTP, FTPS ou SMB. Écrit en shell POSIX : aucun langage à installer, seulement les outils de transfert du protocole choisi.
+Outil de sauvegarde planifiée pour serveurs Linux, installé sur le serveur source. Il crée et gère les tâches cron qui copient fichiers, dossiers et exports de bases de données vers un autre serveur, en SSH, SFTP, FTP, FTPS ou SMB, et se pilote aussi depuis une page web à plusieurs comptes. Écrit en shell POSIX : aucun langage à installer, seulement les outils de transfert du protocole choisi.
 
 ## Défis
 - Sauvegardes qui partent à l'heure, se terminent et se restaurent : coupures réseau, jobs qui se chevauchent, serveur éteint à l'heure prévue.
 - Ne jamais toucher au reste du crontab, ne jamais laisser de mot de passe dans une configuration ou un log.
+- Prouver qu'une sauvegarde se restaure, et restaurer une base sans jamais écraser la base en service.
 - Rester portable : dash comme bash, plusieurs distributions, installation des dépendances manquantes.
 
 ## Réalisation
 Cahier des charges validé avant le code (SPEC.md), puis modules shell : configuration, planification, verrous, cron, moteurs de transfert (rsync, lftp, smbclient), archives, rétention, restauration, export de bases MariaDB/MySQL/PostgreSQL, alertes, résumé quotidien. Interface web en bibliothèque standard Python, sans JavaScript.
 
+Ajouts depuis la première version :
+- Bases de données : test de connexion et choix des bases à cocher depuis la page web, un fichier d'export par base, restauration en un clic dans une base neuve.
+- Test de restauration automatique : chaque semaine, relecture d'échantillons de la dernière sauvegarde, comparés aux originaux, avec alerte en cas d'écart.
+- Page web à plusieurs comptes avec rôles (lecture, opérateur, admin) ; formulaires séparés pour les fichiers et les bases ; grille « type de sauvegarde × jour » pour composer librement incrémental, copie complète et archive.
+- Partage SMB monté automatiquement le temps de la sauvegarde, pour l'incrémental sans fstab.
+- Duplication d'un job, export/import de la configuration sans mot de passe, mise à jour depuis la page web (git).
+- Rangement des destinations en fichiers/ et bases/, avec déplacement des sauvegardes existantes par renommage sur le serveur distant.
+
 ## Résultat
-- 9 suites de tests sous dash et bash, dans un conteneur Debian avec de vrais serveurs SFTP, FTP/FTPS et SMB.
+- 12 suites de tests sous dash et bash (plus de 1 100 vérifications par shell), dans un conteneur Debian avec de vrais serveurs SFTP, FTP/FTPS, SMB, MariaDB et PostgreSQL.
 - Publié en open source (MIT). Sauvegardes lisibles sans VaultSync, restauration toujours dans un dossier neuf avec vérification sha256.
 
 ## Choix techniques (6 au plus)
@@ -39,15 +48,16 @@ Cahier des charges validé avant le code (SPEC.md), puis modules shell : configu
 3. Réessayer seulement les échecs transitoires : réseau, délai, connexion refusée ; alerte après le dernier échec.
 4. Page web en bibliothèque standard Python, sans JavaScript : aucune dépendance ni CDN ; repli sur une page HTML statique sans python3.
 5. Secrets en fichiers 600 et clé d'hôte SSH épinglée : aucun mot de passe dans la configuration, la ligne cron ou les logs.
-6. Restaurer toujours dans un dossier neuf : pas d'écrasement, sha256 et GPG vérifiés au passage.
+6. Restaurer toujours à côté, jamais par-dessus : dossier neuf (sha256 et GPG vérifiés) ou base neuve, la base en service n'est jamais modifiée.
 
 ## Chiffres clés (4 au plus, avec source)
-- 9 suites de tests, sous dash et bash (README)
+- 12 suites de tests, sous dash et bash (README, tests/docker-test.sh)
 - 5 protocoles : SSH, SFTP, FTP, FTPS, SMB (README)
-- 3 modes : incrémental, archive, complet (README)
+- 3 modes combinables jour par jour : incrémental, archive, complet (README)
+- 3 rôles sur la page web : lecture, opérateur, admin (README)
 
 ## Technologies
-POSIX Shell, Bash, Python, Linux, Debian, Docker, Git, GitHub
+POSIX Shell, Bash, Python, Linux, Debian, Docker, Git, GitHub, MariaDB, PostgreSQL
 
 ## Domaines et profils visés
 - Domaines : Infra & IT, Sécurité
@@ -64,8 +74,8 @@ POSIX Shell, Bash, Python, Linux, Debian, Docker, Git, GitHub
 
 ## Limites et parties inachevées
 - La page web ne modifie ni les alertes, ni la connexion d'un job sans destination nommée.
-- smbclient seul ne permet pas l'incrémental.
+- smbclient sans montage ne permet pas l'incrémental (le montage automatique le permet, en root).
 - Les planifications cron libres ne sont pas rattrapées après un arrêt.
 - Mode pull absent (hors v1).
-- Non couvert par les tests automatiques : rsync sur un vrai sshd, montage CIFS réel, saisie masquée sur un terminal réel, ssh-copy-id réel, installation réelle de paquets.
+- Non couvert par les tests automatiques : rsync sur un vrai sshd, montage CIFS réel (simulé), saisie masquée sur un terminal réel, ssh-copy-id réel, installation réelle de paquets, connexion aux bases en root par socket local, formulaire web de restauration de base.
 - Aucun usage en production prouvé à ce jour.
