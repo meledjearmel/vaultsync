@@ -174,7 +174,7 @@ def targets_fields(spec, dests):
             own_mode = ('<details class="own-mode"%s><summary>Type de sauvegarde propre à %s</summary>%s%s</details>'
                         % (" open" if mode else "", esc(n), check("mo_" + n, "Ne pas suivre le type du job", bool(mode)), mode_grid(mode, "mt_" + n)))
         rows += '<div class="target-row">%s%s%s</div>' % (
-            check("d_" + n, n, n in cur), text("p_" + n, path, 'placeholder="Dossier (vide : nom du job)" aria-label="Dossier sur %s"' % esc(n)), own_mode)
+            check("d_" + n, n, n in cur), text("p_" + n, path, 'placeholder="Dossier (vide : fichiers/ ou bases/ + nom du job)" aria-label="Dossier sur %s"' % esc(n)), own_mode)
     return '<fieldset class="field"><legend>Destinations</legend>%s</fieldset>' % rows
 
 

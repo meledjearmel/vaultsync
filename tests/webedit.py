@@ -165,6 +165,8 @@ check("modification : formulaire bases", 'name="dbn_shop" value="yes" checked' i
 st, body = req("/job/save", {k: v for k, v in dict(dbjob, db_password="", db_listed="shop,blog", db_all="yes").items() if k != "new"})
 check("toutes les bases", st == 200 and "db_names=all" in conf().split("[bases]")[1], body[-400:])
 req("/job/delete", {"name": "bases"})
+st, body = req("/reorganize", {})
+check("rangement : aperçu depuis la page", st == 200 and ("Aperçu" in body or "déjà rangé" in body), body[-500:])
 check("bouton dupliquer", "Dupliquer ce job" in req("/job?name=docs")[1])
 st, body = req("/job/copy", {"name": "docs", "new_name": "docs2"})
 check("job dupliqué depuis la page", st == 200 and "[docs2]" in conf() and "enabled=no" in conf().split("[docs2]")[1], body)
@@ -279,6 +281,7 @@ check("opérateur : boutons Lancer et Restaurer", 'value="run"' in body and "/jo
 check("opérateur : simulation autorisée", omar("/action", {"job": "docs", "action": "dry-run"})[0] == 200)
 check("opérateur : test de restauration autorisé", omar("/action", {"job": "docs", "action": "verify"})[0] == 200)
 check("opérateur : désinstallation cron refusée", omar("/action", {"job": "docs", "action": "uninstall"})[0] == 403)
+check("opérateur : rangement refusé", omar("/reorganize", {"apply": "1"})[0] == 403)
 check("opérateur : duplication refusée", omar("/job/copy", {"name": "docs", "new_name": "docs3"})[0] == 403 and "[docs3]" not in conf())
 check("opérateur : modification refusée", omar("/job/save", {"name": "docs", "source": "/etc"})[0] == 403)
 

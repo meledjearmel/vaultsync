@@ -85,6 +85,8 @@ fi
 . "$LIB_DIR/verify.sh"
 # shellcheck source=lib/vaultsync/maint.sh
 . "$LIB_DIR/maint.sh"
+# shellcheck source=lib/vaultsync/reorg.sh
+. "$LIB_DIR/reorg.sh"
 
 usage() {
 	cat <<EOF
@@ -127,6 +129,7 @@ Commandes :
   web static            génère la page HTML statique (repli sans python3)
   job rm <job>          supprime un job et sa tâche cron
   db probe              teste la connexion à une base et liste ses bases (cle=valeur sur l'entrée standard)
+  reorganize [--apply] [job]  range les sauvegardes des destinations sous fichiers/ et bases/
   job copy <job> <nouveau>  duplique un job (mêmes réglages, autre dossier, désactivé)
   enable|disable <job>  active ou désactive un job
   show <job>            affiche les paramètres du job (secrets masqués)
@@ -193,6 +196,7 @@ main() {
 	verify) cmd_verify "$@" ;;
 	restore-db) cmd_restore_db "$@" ;;
 	db) cmd_db "$@" ;;
+	reorganize) cmd_reorganize "$@" ;;
 	config) cmd_config "$@" ;;
 	self-update) cmd_self_update "$@" ;;
 	web) cmd_web "$@" ;;

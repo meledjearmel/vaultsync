@@ -308,6 +308,29 @@ code 'restore : destination inconnue refusée' 2 vs restore j autre current "$TM
 code 'restore : dossier relatif refusé' 2 vs restore j - current relatif
 unset VAULTSYNC_SKIP_MOUNTCHECK
 
+# ---------------------------------------------------------------- rangement (reorganize)
+reset_src
+conf smb rt/rg-smb archive host=127.0.0.1 user=tester smb_share=backup "secrets_file=$SEC"
+code 'rangement smb : archive' 0 vs run j
+code 'rangement smb' 0 vs reorganize --apply
+ok 'rangement smb : déplacé' test -n "$(find "$HOME/smbshare/rt/fichiers/rg-smb/archives" -name 'j-*.tar.gz' 2>/dev/null)"
+ok 'rangement smb : ancien parti' test ! -e "$HOME/smbshare/rt/rg-smb"
+ok 'rangement smb : config' grep -qx 'destination=rt/fichiers/rg-smb' "$VAULTSYNC_CONFIG"
+code 'rangement smb : run au nouvel endroit' 0 vs run j
+for P in ftp sftp; do
+	case $P in
+	sftp) AUTH="ssh_key=$HOME/.ssh/id_ed25519" ;;
+	*) AUTH="secrets_file=$SEC" ;;
+	esac
+	conf "$P" "rt/rg-$P" incremental host=127.0.0.1 user=tester "$AUTH"
+	code "rangement $P : run" 0 vs run j
+	code "rangement $P" 0 vs reorganize --apply
+	ok "rangement $P : déplacé" test -f "$HOME/rt/fichiers/rg-$P/current/a.txt"
+	ok "rangement $P : ancien parti" test ! -e "$HOME/rt/rg-$P"
+	code "rangement $P : run au nouvel endroit" 0 vs run j
+done
+rm -rf "$HOME/rt/fichiers" "$HOME/smbshare/rt/fichiers"
+
 # ---------------------------------------------------------------- deps
 rm -f "$VAULTSYNC_CONFIG"
 code 'deps --check : tout présent' 0 vs deps --check

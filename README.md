@@ -214,8 +214,32 @@ destinations=nas:/sauvegardes/bdd
 ```
 
 Forme : `destination:dossier[:mode]`, séparées par des virgules.
-- Le **dossier** est propre au job : `site-web` et `base-donnees` partagent le même NAS, chacun dans son dossier. Sans dossier, c'est le nom du job.
+- Le **dossier** est propre au job : `site-web` et `base-donnees` partagent le même NAS, chacun dans son dossier. Sans dossier, c'est `fichiers/NOM_DU_JOB`, ou `bases/NOM_DU_JOB` pour une sauvegarde de bases de données.
 - Le **mode** est facultatif ; sans lui, c'est le `mode` du job. Exemple : `offsite:/web:archive@sun` n'envoie qu'une archive le dimanche. Pour plusieurs parties, sépare-les par `+` : `incremental@mon-sat+archive@sun`.
+
+**Rangement : fichiers/ et bases/.** Sur chaque destination, les sauvegardes de fichiers vont sous `fichiers/` et celles de bases de données sous `bases/` :
+
+```
+/sauvegardes/
+├── fichiers/
+│   ├── site-web/      current/  history/  full/  archives/
+│   └── documents/
+└── bases/
+    └── boutique/      current/  archives/ …
+```
+
+Pour ranger les sauvegardes qui existent déjà (à faire une fois, après la mise à jour) :
+
+```sh
+sudo vaultsync reorganize            # montre ce qui serait déplacé, sans rien toucher
+sudo vaultsync reorganize --apply    # déplace sur chaque destination et met la configuration à jour
+```
+
+- Le déplacement se fait sur la destination elle-même (renommage) : rien n'est recopié, c'est immédiat même pour de gros volumes.
+- Règle : `/sauvegardes/web` devient `/sauvegardes/fichiers/web` ; un dossier vide (implicite) devient `fichiers/NOM_DU_JOB`. Un chemin qui contient déjà `fichiers` ou `bases` n'est pas touché.
+- Un job en cours n'est pas déplacé : relance la commande après sa fin. Si le nouveau dossier existe déjà sur la destination, rien n'est déplacé et l'ancien chemin reste dans la configuration : range à la main, puis relance.
+- Une destination injoignable est sautée ; ses jobs continuent d'écrire à l'ancien endroit jusqu'au prochain `reorganize --apply`.
+- Les autres jobs et destinations sont traités quand même ; le code de retour est 9 si l'un d'eux n'a pas pu être rangé.
 
 **3. Utiliser** : rien ne change. `vaultsync run site-web` envoie vers chaque destination l'une après l'autre (modes, réessais, rétention). Si l'une échoue, les autres sont quand même faites ; le job est alors en échec et l'alerte `on_failure` part. `vaultsync status site-web` montre le dernier résultat de chaque destination.
 
@@ -627,6 +651,7 @@ vaultsync [options] <commande> [arguments]
 | `status [job]` | état général, ou détail d'un job |
 | `show <job>` | paramètres du job, secrets masqués |
 | `enable` / `disable <job>` | active ou suspend un job |
+| `reorganize [--apply] [job]` | range les sauvegardes des destinations sous `fichiers/` et `bases/` (sans `--apply` : aperçu) |
 | `job copy <job> <nouveau>` | duplique un job : mêmes réglages, autre dossier sur les destinations, créé désactivé |
 | `check` | valide la configuration |
 | `restore list <job>` | points de restauration de chaque destination |

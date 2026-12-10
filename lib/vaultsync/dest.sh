@@ -73,7 +73,8 @@ EOF
 # targets_of SPEC : une ligne « nom<TAB>chemin<TAB>mode » par destination ;
 # chemin vide = nom du job, mode vide = mode du job. Code 1 si syntaxe invalide.
 targets_of() {
-	printf '%s\n' "$1" | awk -v job="$J_name" '
+	# dossier vide : fichiers/JOB ou bases/JOB (TARGETS_RAW=1 : laissé vide)
+	printf '%s\n' "$1" | awk -v job="$J_name" -v kind="$(job_kind)" -v raw="${TARGETS_RAW:-0}" '
 	BEGIN { RS = ","; bad = 0 }
 	{
 		gsub(/^[ \t\n]+|[ \t\n]+$/, "")
@@ -82,7 +83,7 @@ targets_of() {
 		if (n > 3) { print "destination invalide (trop de « : ») : " $0 > "/dev/stderr"; bad = 1; next }
 		name = f[1]; path = (n >= 2 ? f[2] : ""); mode = (n >= 3 ? f[3] : "")
 		if (name !~ /^[A-Za-z0-9_-]+$/) { print "nom de destination invalide : " name > "/dev/stderr"; bad = 1; next }
-		if (path == "") path = job
+		if (path == "" && raw != 1) path = kind "/" job
 		# « + » devant un mode sépare deux parties ; ailleurs il sépare des jours
 		gsub(/\+incremental/, ",incremental", mode); gsub(/\+archive/, ",archive", mode); gsub(/\+full/, ",full", mode)
 		printf "%s\t%s\t%s\n", name, path, mode

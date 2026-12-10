@@ -732,9 +732,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                        '<div class="flex flex-wrap gap-2"><form class="inline" method="post" action="/update">%s<input type="hidden" name="check" value="1"><button class="%s">Vérifier</button></form>'
                        '<form class="inline" method="post" action="/update">%s<button class="%s">Mettre à jour</button></form></div></div>'
                        % (self.csrf_field(sess), btn_class(), self.csrf_field(sess), btn_class("primary")))
-        boxes = alert_box + box("Sauvegardes", "/settings", general, "Enregistrer") + conf_box + upd_box + pw_box if can(sess, "admin") else pw_box
+        reorg_box = card("Rangement des sauvegardes", '<div class="stack p-6"><p class="sub">Sur chaque destination, les fichiers vont sous '
+                         '<code>fichiers/</code> et les bases de données sous <code>bases/</code>. Range ici les sauvegardes faites avant ce rangement : '
+                         'elles sont renommées sur la destination, rien n’est recopié.</p>%s</div>' % self.reorg_buttons(sess))
+        boxes = alert_box + box("Sauvegardes", "/settings", general, "Enregistrer") + reorg_box + conf_box + upd_box + pw_box if can(sess, "admin") else pw_box
         self.page("Réglages", (result_box(False, error) if error else result_box(True, ok) if ok else "") + '<div class="grid-cards">%s</div>' % boxes,
                   sess, 400 if error else 200)
+
+    def reorg_buttons(self, sess):
+        return ('<div class="flex flex-wrap gap-2"><form class="inline" method="post" action="/reorganize">%s<button class="%s">Voir ce qui serait rangé</button></form>'
+                '<form class="inline" method="post" action="/reorganize">%s<input type="hidden" name="apply" value="1"><button class="%s">Ranger maintenant</button></form></div>'
+                % (self.csrf_field(sess), btn_class(), self.csrf_field(sess), btn_class("primary")))
+
+    def reorganize(self, sess, data):
+        apply = data.get("apply") == "1"
+        rc, out, err = vs(["reorganize"] + (["--apply"] if apply else []), 900)
+        if apply:
+            self.log_message("rangement des sauvegardes par %r : code %d", sess["user"], rc)
+        text = (out + err).strip() or "Rien à afficher."
+        if rc:
+            top = result_box(False, "Certaines sauvegardes n'ont pas pu être rangées : voir le détail ci-dessous.")
+        elif apply:
+            top = result_box(True, "Rangement terminé.")
+        else:
+            top = result_box(True, "Aperçu : rien n'a été déplacé.") if "à ranger" in out else result_box(True, "Tout est déjà rangé.")
+        self.page("Rangement des sauvegardes", top + card("Détail", pre(text)) +
+                  ("" if apply or "à ranger" not in out else '<div class="p-4">%s</div>' % self.reorg_buttons(sess)) +
+                  "<p>%s</p>" % link("/settings", "← Réglages"), sess, 200)
 
     def config_import(self, sess, data):
         text = data.get("config", "").replace("\r\n", "\n")
@@ -952,7 +976,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_dest_test(sess, data)
         if path in ("/job/delete", "/dest/delete"):
             return self.do_delete(sess, data, path.split("/")[1])
-        handler = {"/job/save": self.job_save, "/job/copy": self.job_copy, "/job/db-probe": self.db_probe, "/dest/save": self.dest_save,
+        handler = {"/job/save": self.job_save, "/job/copy": self.job_copy, "/job/db-probe": self.db_probe, "/reorganize": self.reorganize, "/dest/save": self.dest_save,
                    "/settings": self.settings_save, "/password": self.password_save,
                    "/alerts": self.alerts_save, "/config/import": self.config_import, "/update": self.update, "/job/restore": self.restore_start, "/job/restore-db": self.restore_db_start, "/notify-test": self.notify_test, "/summary-send": self.summary_send}.get(path)
         if handler:
