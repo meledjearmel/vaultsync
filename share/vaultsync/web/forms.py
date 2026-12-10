@@ -6,8 +6,8 @@ from ui import DAYS, btn_class, esc
 
 MODES = (("incremental", "Incrémental : seuls les changements"), ("archive", "Archive compressée"),
          ("full", "Copie complète"), ("incremental@mon-sat,archive@sun", "Incrémental, et archive le dimanche"))
-FREQS = (("daily", "Chaque jour"), ("weekly", "Chaque semaine"), ("monthly", "Chaque mois"), ("hourly", "Chaque heure"),
-         ("cron", "Expression cron"), ("none", "Jamais (lancement manuel)"))
+FREQS = (("daily", "Une fois, les jours cochés"), ("hourly", "Toutes les heures, les jours cochés"),
+         ("monthly", "Une fois par mois"), ("cron", "Expression cron (avancé)"), ("none", "Jamais : lancement manuel"))
 JOB_DEFAULTS = {"mode": "incremental", "schedule": "daily 02:00", "retention_days": "30", "delete": "no", "retries": "3",
                 "retry_delay": "300", "retry_backoff": "no", "job_timeout": "0", "min_free_mb": "100", "gpg": "no"}
 
@@ -47,13 +47,16 @@ def schedule_fields(s):
     w = s.split()
     freq = w[0] if w else "none"
     hour = w[-1] if freq in ("daily", "weekly", "monthly") else "02:00"
-    return ('<div class="fields">' + field("Fréquence", select("freq", FREQS, freq)) +
+    freqs = FREQS + ((("weekly", "Une fois par semaine (ancien réglage)"),) if freq == "weekly" else ())
+    return ('<fieldset class="field"><legend>Lancement</legend><div class="fields">' + field("Quand", select("freq", freqs, freq)) +
             field("Jour", select("weekday", [(d, DAYS[d]) for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")],
                                  w[1] if freq == "weekly" else "sun"), cls="if-weekly") +
             field("Jour du mois", text("monthday", w[1] if freq == "monthly" else "1", 'type="number" min="1" max="28"'), cls="if-monthly") +
-            field("Heure", text("hour", hour.zfill(5), 'type="time"'), cls="if-time") +
+            field("Heure de lancement", text("hour", hour.zfill(5), 'type="time"'), cls="if-time") +
             field("Minute", text("minute", w[1] if freq == "hourly" and len(w) > 1 else "0", 'type="number" min="0" max="59"'), cls="if-hourly") +
-            field("Expression cron", text("cron", " ".join(w[1:]) if freq == "cron" else "0 2 * * *"), cls="if-cron") + "</div>")
+            field("Expression cron", text("cron", " ".join(w[1:]) if freq == "cron" else "0 2 * * *"), cls="if-cron") + "</div>"
+            '<small class="sub">Les jours et le type de sauvegarde viennent de la grille ci-dessus : un jour sans case cochée, '
+            'le lancement ne fait rien. « Une fois par mois » et « cron » ne tournent que si le jour tombe sur une case cochée.</small></fieldset>')
 
 
 def schedule_from(d):
