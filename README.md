@@ -168,6 +168,8 @@ C'est tout. Pour être prévenu en cas d'échec, ajoute une alerte (voir [Recett
 | vérifier la configuration après l'avoir éditée | `vaultsync check` |
 | (re)installer toutes les tâches cron | `vaultsync install` |
 | retirer la tâche cron d'un job | `vaultsync uninstall site-web` |
+| voir les dernières exécutions | `vaultsync history` (ou `vaultsync history site-web`) |
+| relire le récapitulatif du dernier passage | `vaultsync recap site-web` |
 | tester l'alerte d'échec | `vaultsync test-hook site-web failure` |
 | plus de détails pendant l'exécution | `vaultsync -v run site-web` |
 | répondre « oui » automatiquement (scripts) | `vaultsync -y install` |
@@ -177,6 +179,52 @@ C'est tout. Pour être prévenu en cas d'échec, ajoute une alerte (voir [Recett
 - Le dossier sur chaque destination change, pour que les deux jobs n'écrivent jamais au même endroit : `backups/site-web` devient `backups/site-web2`, et un dossier qui ne porte pas le nom du job reçoit un suffixe (`/web` devient `/web-site-web2`).
 - Pour un job de bases de données, le dossier des exports change de la même façon, et le mot de passe de la base est recopié dans un fichier de secrets propre au nouveau job.
 - La copie est créée **désactivée** et sans tâche cron. Change sa source (`vaultsync setup site-web2` ou « Modifier »), puis `vaultsync enable site-web2` et `vaultsync install site-web2`.
+
+### Trace de chaque exécution
+
+Chaque lancement d'un job (cron, page web, ligne de commande, simulation) laisse trois traces dans le dossier des logs :
+
+| Fichier | Contenu |
+|---|---|
+| `jobs/JOB/AAAAMMJJ-HHMMSS-PID.recap.txt` | **récapitulatif** horodaté : qui, quoi, quand, bilan |
+| `jobs/JOB/AAAAMMJJ-HHMMSS-PID.log` | journal détaillé (sortie de rsync, lftp, smbclient…) |
+| `history.tsv` | une ligne par exécution : début, fin, job, statut, code, durée, déclencheur, fichiers non copiés |
+
+```text
+============================================================
+VAULTSYNC : RÉCAPITULATIF D'EXÉCUTION
+Job          : site-web (sauvegarde)
+Poste        : srv1 - compte : root
+Déclencheur  : automatique (cron)
+Mode(s)      : incremental@mon-sat,archive@sun
+Source       : /var/www
+Destination  : nas,cloud
+Détail       : /var/log/vaultsync/jobs/site-web/20261211-020000-4242.log
+============================================================
+[11/12/2026 02:00:00] DÉBUT
+------------------------------------------------------------
+[11/12/2026 02:00:01] [nas] destination 1/2 : ssh nas.lan dossier backups/site-web mode incremental
+[11/12/2026 02:00:01] mode incremental : début
+[11/12/2026 02:04:12] fichiers transférés : 1240, volume : 350 MB
+[11/12/2026 02:04:12] mode incremental : terminé
+[11/12/2026 02:04:13] rétention : rien à supprimer (limite 30 jours, avant 20261111-020413 UTC)
+[11/12/2026 02:04:13] [nas] OK - durée 4 min 12 s
+------------------------------------------------------------
+[11/12/2026 02:04:13] [cloud] destination 2/2 : ftps ftp.example.com dossier site-web mode incremental
+[11/12/2026 02:04:44] [ERREUR] destination injoignable (ftps://ftp.example.com)
+[11/12/2026 02:04:44] [cloud] [ÉCHEC] code 9 - durée 31 s
+------------------------------------------------------------
+[11/12/2026 02:04:44] BILAN : 1 destination(s) réussie(s), 1 en erreur
+[11/12/2026 02:04:44] ATTENTION : 1 fichier(s) non copié(s) :
+    - /var/www/upload/facture.pdf : Permission denied (11/12/2026 02:03:10)
+[11/12/2026 02:04:45] FIN : ÉCHEC - code 9 - durée totale 4 min 45 s
+============================================================
+```
+
+- `vaultsync history [job] [-n N]` liste les dernières exécutions, `vaultsync recap JOB [N]` affiche le dernier récapitulatif (ou le N-ième en remontant).
+- Sur la page web, l'onglet **Journal** montre l'historique de tous les jobs, la page d'un job ses exécutions récentes, et chaque exécution ouvre son récapitulatif au-dessus du journal détaillé. Un lancement depuis la page web porte le nom de la personne connectée (« page web (admin) »).
+- Les erreurs et avertissements apparaissent dans le récapitulatif au moment où ils se produisent. Les fichiers que rsync n'a pas pu lire (droits, erreur d'entrée/sortie du disque, fichier disparu) sont repris dans le bilan, avec la raison.
+- Les récapitulatifs sont supprimés avec les journaux, après `log_retention_days` jours. `history.tsv` garde les 4 000 à 5 000 dernières exécutions.
 
 Le log d'un passage est indiqué par `status` (`last_log`). Le log général est `vaultsync.log` dans le dossier des logs.
 
@@ -841,6 +889,7 @@ lib/vaultsync/
   catchup.sh                rattrapage au démarrage, lignes cron annexes
   db.sh                     export des bases MariaDB/MySQL et PostgreSQL avant la sauvegarde
   summary.sh                résumé quotidien et sa ligne cron
+  recap.sh                  récapitulatif horodaté de chaque exécution, history, recap
   restore.sh                restauration (liste des points, téléchargement, extraction)
   edit.sh                   création et modification sans question (page web)
   web.sh                    page web : démarrage, comptes, page statique, boot

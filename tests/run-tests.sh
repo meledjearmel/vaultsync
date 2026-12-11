@@ -154,6 +154,38 @@ assert 'log global présent' test -s "$VAULTSYNC_LOG_DIR/vaultsync.log"
 assert 'log du run présent' test -n "$(find "$VAULTSYNC_LOG_DIR/jobs/web" -name '*.log')"
 assert 'verrous libérés' test -z "$(ls "$VAULTSYNC_STATE_DIR/locks")"
 
+# --- récapitulatif horodaté et historique ---
+RECAP=$(find "$VAULTSYNC_LOG_DIR/jobs/web" -name '*.recap.txt' | head -n 1)
+assert 'récapitulatif écrit' test -s "$RECAP"
+assert 'récap : en-tête' grep -q "^Job          : web" "$RECAP"
+assert 'récap : déclencheur manuel' grep -q '^Déclencheur  : manuel' "$RECAP"
+assert 'récap : début horodaté' grep -q '^\[[0-9][0-9]/[0-9][0-9]/[0-9]\{4\} [0-9:]\{8\}\] DÉBUT$' "$RECAP"
+assert 'récap : bilan' grep -q 'BILAN : 1 destination(s) réussie(s), 0 en erreur' "$RECAP"
+assert 'récap : fin' grep -q 'FIN : RÉUSSI - code 0' "$RECAP"
+assert 'index history.tsv' grep -q '	web	success	0	' "$VAULTSYNC_LOG_DIR/history.tsv"
+check 'history' 0 vs history
+contains 'history : ligne du job' ' web .* réussi '
+check 'recap' 0 vs recap web
+contains 'recap affiché' 'RÉCAPITULATIF'
+check 'recap job inconnu' 4 vs recap nope
+check 'dry-run' 0 env VAULTSYNC_TRIGGER='page web (admin)' "$SHELL_UNDER_TEST" "$SCRIPT" dry-run web
+assert 'dry-run dans l historique' grep -q '	web	dry-run	0	.*page web (admin)' "$VAULTSYNC_LOG_DIR/history.tsv"
+# fichiers que rsync n'a pas pu lire : listés dans le bilan avec la raison
+cat >"$TMP/rsync.err" <<'EOF'
+rsync: [sender] send_files failed to open "/src/BALANCE 2021.xlsx": Permission denied (13)
+rsync: [sender] read errors mapping "/src/video.mp4": Input/output error (5)
+file has vanished: "/src/tmp/x.lock"
+rsync error: some files/attrs were not transferred (see previous errors) (code 23)
+EOF
+assert 'échecs rsync analysés' sh -c '
+	. "$1/lib/vaultsync/core.sh"; . "$1/lib/vaultsync/recap.sh"
+	RECAP_FILE=$2/r.txt RECAP_FAILS=$2/r.fails; : >"$RECAP_FAILS"
+	recap_rsync_fails "$2/rsync.err"
+	grep -q "^/src/BALANCE 2021.xlsx	Permission denied	" "$RECAP_FAILS" &&
+	grep -q "^/src/video.mp4	Input/output error	" "$RECAP_FAILS" &&
+	grep -q "^/src/tmp/x.lock	disparu pendant la copie	" "$RECAP_FAILS" &&
+	[ "$(wc -l <"$RECAP_FAILS")" -eq 3 ]' _ "$ROOT" "$TMP"
+
 # --- verrous ---
 sleep 30 &
 HOLDER=$!

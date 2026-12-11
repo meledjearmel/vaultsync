@@ -107,7 +107,7 @@ db_dump_one() { # base fichier_final
 		return 1
 	fi
 	mv -f "$_part" "$J_source/$2"
-	log INFO "base $1 exportée : $2 ($(du -k "$J_source/$2" | cut -f1) Ko)"
+	step "base $1 exportée : $2 ($(du -k "$J_source/$2" | cut -f1) Ko)"
 }
 
 db_tools() { # -> DB_CLIENT, DB_DUMP, DB_EXT
@@ -127,7 +127,7 @@ db_tools() { # -> DB_CLIENT, DB_DUMP, DB_EXT
 }
 
 db_dump_all() {
-	log INFO "export des bases ($J_db_type${J_db_host:+ sur $J_db_host}) vers $J_source"
+	step "export des bases ($J_db_type${J_db_host:+ sur $J_db_host}) vers $J_source"
 	db_tools || return
 	_ext=$DB_EXT
 	mkdir -p "$J_source" && chmod 700 "$J_source" || { log ERROR "dossier des exports impossible à créer : $J_source"; return "$E_PRECHECK"; }
@@ -164,7 +164,7 @@ db_dump_all() {
 		[ -f "$_f" ] || continue
 		case " $_keep " in *" ${_f##*/} "*) ;; *) rm -f "$_f"; log INFO "export obsolète retiré : ${_f##*/}" ;; esac
 	done
-	log INFO "$_dbok base(s) exportée(s)"
+	step "$_dbok base(s) exportée(s)"
 	return 0
 }
 

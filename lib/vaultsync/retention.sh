@@ -32,7 +32,7 @@ retention_apply() {
 		for (k in arc) if (arc[k] < cut && arc[k] != narc) print k
 	}' | sort -u)
 	if [ -z "$_victims" ]; then
-		log INFO "rétention : rien à supprimer (limite $J_retention_days jours, avant $_cut UTC)"
+		step "rétention : rien à supprimer (limite $J_retention_days jours, avant $_cut UTC)"
 		return 0
 	fi
 	if [ "$DRY_RUN" -eq 1 ]; then
@@ -40,7 +40,7 @@ retention_apply() {
 		log INFO "dry-run rétention : $(printf '%s\n' "$_victims" | wc -l | tr -d ' ') élément(s) à supprimer"
 		return 0
 	fi
-	for _v in $_victims; do log INFO "rétention : suppression de $DEST_PATH/$_v"; done
+	for _v in $_victims; do step "rétention : suppression de $DEST_PATH/$_v"; done
 	# shellcheck disable=SC2086 # noms validés par l'expression ci-dessus
 	"rm_$ENGINE" $_victims || { engine_fail $? "rétention : suppression impossible"; return; }
 }

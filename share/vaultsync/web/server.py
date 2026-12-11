@@ -388,8 +388,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ("Alerte d'échec", "on_failure", ("test-failure", "Tester", "secondary")))
         manage = "".join('<li class="setting"><div><p>%s</p><p class="sub">%s</p></div>%s</li>'
                          % (esc(t), esc(d), self.action_button(sess, name, *b)) for t, d, b in settings)
-        loglist = "".join('<li><a class="row-link" href="/log?job=%s&amp;file=%s">%s</a></li>'
-                          % (esc(name), esc(f), esc(log_name(f))) for f in self.job_logs(name)[:50])
+        runs = self.history(name, 50)
+        seen = {r["file"] for r in runs}
+        loglist = self.history_rows(runs, False) + "".join('<li><a class="row-link" href="/log?job=%s&amp;file=%s">%s</a></li>'
+                          % (esc(name), esc(f), esc(log_name(f))) for f in self.job_logs(name)[:50] if f not in seen)
         summary = '<p class="summary">%s %s <span>%s</span></p>' % (badge(state(j)), ago(j["last_end"]), esc(schedule_text(j["schedule"])))
         self.page(name,
                   '<div class="split"><div class="stack">%s%s%s%s</div><div class="stack">%s</div></div>'
@@ -890,6 +892,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.page("Test de connexion : %s" % name, "%s%s<p>%s</p>" % (
             result_box(rc == 0, "Résultat : %s" % status), card("Sortie", pre(text)), link("/dests", "← retour aux destinations")), sess)
 
+    def history(self, job="", limit=200):
+        """Dernières exécutions (history.tsv), la plus récente d'abord."""
+        out = []
+        try:
+            with open(os.path.join(LOG_DIR, "history.tsv"), encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            return out
+        keys = ("start", "end", "job", "status", "rc", "duration", "trigger", "fails", "recap")
+        for l in reversed(lines):
+            r = dict(zip(keys, l.rstrip("\n").split("\t")))
+            if len(r) < 9 or (job and r["job"] != job) or not NAME_RE.match(r["job"]):
+                continue
+            r["file"] = os.path.basename(r["recap"])[:-len(".recap.txt")] + ".log"
+            out.append(r)
+            if len(out) >= limit:
+                break
+        return out
+
+    def history_rows(self, runs, show_job=True):
+        def dur(s):
+            s = int(s) if s.isdigit() else 0
+            return "%d h %02d min" % (s // 3600, s % 3600 // 60) if s >= 3600 else "%d min %02d s" % (s // 60, s % 60) if s >= 60 else "%d s" % s
+        return "".join(
+            '<li><a class="row-link" href="/log?job=%s&amp;file=%s">%s%s %s <span class="sub">durée %s, %s%s</span></a></li>' % (
+                esc(r["job"]), esc(r["file"]), "<strong>%s</strong> " % esc(r["job"]) if show_job else "", esc(r["start"]),
+                badge(r["status"] if r["status"] != "dry-run" else "-", "simulation" if r["status"] == "dry-run" else None),
+                esc(dur(r["duration"])), esc(r["trigger"]),
+                ", %s fichier(s) non copié(s)" % esc(r["fails"]) if r["fails"] not in ("", "0") else "")
+            for r in runs)
+
     def job_logs(self, name):
         d = os.path.join(LOG_DIR, "jobs", name)
         try:
@@ -928,9 +961,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not NAME_RE.match(name) or not LOGFILE_RE.match(f) or f not in self.job_logs(name):
             return self.page("Log introuvable", result_box(False, "Log introuvable."), sess, 404)
         text = self.filtered(os.path.join(LOG_DIR, "jobs", name, f), q, 5000)
+        recap = ""
+        try:
+            with open(os.path.join(LOG_DIR, "jobs", name, f[:-4] + ".recap.txt"), encoding="utf-8", errors="replace") as rf:
+                recap = card("Récapitulatif", pre(SECRET_RE.sub(r"\1****", rf.read())))
+        except OSError:
+            pass
         hidden = '<input type="hidden" name="job" value="%s"><input type="hidden" name="file" value="%s">' % (esc(name), esc(f))
-        self.page("%s, %s" % (name, log_name(f)), "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job") + card("", self.filter_form(hidden, q))
-                  + card("", pre(text or "")), sess)
+        self.page("%s, %s" % (name, log_name(f)), "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job") + recap
+                  + card("Journal détaillé", self.filter_form(hidden, q)) + card("", pre(text or "")), sess)
 
     def global_log(self, sess, q):
         job = q.get("job", "")
@@ -940,7 +979,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if job:
             text = "".join(l for l in text.splitlines(True) if "[%s]" % job in l)
         hidden = '<input class="%s" name="job" aria-label="Job" value="%s" placeholder="job">' % (self.INPUT, esc(job))
-        self.page("Journal", card("", self.filter_form(hidden, q)) + card("", pre(text)), sess)
+        runs = self.history(job, 100)
+        hist = card("Historique des exécutions", '<ul class="rows scroll">%s</ul>' % (self.history_rows(runs) or '<li class="empty">Aucune exécution enregistrée.</li>'))
+        self.page("Journal", hist + card("Journal global", self.filter_form(hidden, q)) + card("", pre(text)), sess)
 
     # --- POST ---
     def do_POST(self):
@@ -1022,7 +1063,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.log_message("action %s sur %s par %r", action, name, sess["user"])
         back = "<p>%s</p>" % link("/job?name=%s" % name, "← retour au job")
         if not sync:
-            subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG] + args, stdin=subprocess.DEVNULL, env=ENV,
+            env = dict(ENV, VAULTSYNC_TRIGGER="page web (%s)" % sess["user"])
+            subprocess.Popen(["/bin/sh", SCRIPT, "-q", "-c", CONFIG] + args, stdin=subprocess.DEVNULL, env=env,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return self.page("%s lancée" % label.capitalize(), result_box(True, "Le job %s a été lancé en arrière-plan." % name) + back, sess)
         rc, out, err = vs(args)

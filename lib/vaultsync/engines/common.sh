@@ -127,7 +127,7 @@ smb_automount() {
 		return
 	fi
 	printf '%s\n' "$SMB_MNT" >>"$(automount_list)"
-	log INFO "partage //$J_host/$J_smb_share monté sur $SMB_MNT"
+	step "partage //$J_host/$J_smb_share monté sur $SMB_MNT"
 	return 0
 }
 

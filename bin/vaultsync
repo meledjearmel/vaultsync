@@ -59,6 +59,8 @@ fi
 . "$LIB_DIR/retention.sh"
 # shellcheck source=lib/vaultsync/run.sh
 . "$LIB_DIR/run.sh"
+# shellcheck source=lib/vaultsync/recap.sh
+. "$LIB_DIR/recap.sh"
 # shellcheck source=lib/vaultsync/commands.sh
 . "$LIB_DIR/commands.sh"
 # shellcheck source=lib/vaultsync/deps.sh
@@ -118,6 +120,8 @@ Commandes :
   self-update [--check] met à jour depuis le dépôt git d'installation
   catchup               lance les sauvegardes manquées (machine éteinte à l'heure prévue)
   summary [--send]      résumé de toutes les sauvegardes (--send : l'envoie)
+  history [job] [-n N]  historique des exécutions (début, durée, statut, fichiers en échec)
+  recap <job> [N]       récapitulatif horodaté de la dernière exécution (ou de la N-ième)
   notify-test          envoie une notification de test (notify_url, notify_email)
   test-hook <job> [success|failure]
                         exécute le hook du job avec des variables de test
@@ -191,6 +195,8 @@ main() {
 	global) cmd_global "$@" ;;
 	restore) cmd_restore "$@" ;;
 	summary) cmd_summary "$@" ;;
+	history) cmd_history "$@" ;;
+	recap) cmd_recap "$@" ;;
 	catchup) cmd_catchup "$@" ;;
 	usage) cmd_usage "$@" ;;
 	verify) cmd_verify "$@" ;;

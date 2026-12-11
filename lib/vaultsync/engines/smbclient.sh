@@ -84,9 +84,9 @@ mode_full_smb() {
 		_c="$(smb_mkdirs "$_p.partial")put \"$J_source\" \"$_p.partial/$(basename -- "$J_source")\""
 	fi
 	smb_run "$_c" || { engine_fail $? "copie complète SMB en échec"; return; }
-	log INFO "fichiers transférés : $(grep -c '^putting file' "$WORK_DIR/out")"
+	step "fichiers transférés : $(grep -c '^putting file' "$WORK_DIR/out")"
 	smb_run "rename \"$_p.partial\" \"$_p\"" || { engine_fail $? "finalisation de la copie complète impossible"; return; }
-	log INFO "copie complète : //$J_host/$J_smb_share/$_p"
+	step "copie complète : //$J_host/$J_smb_share/$_p"
 }
 
 archive_upload_smb() {

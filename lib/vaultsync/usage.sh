@@ -45,7 +45,7 @@ EOF
 	if [ "$(wc -l <"$_uff")" -gt 2000 ]; then
 		tail -n 2000 "$_uff" >"$_uff.t" && mv -f "$_uff.t" "$_uff"
 	fi
-	log INFO "espace utilisé sur la destination : $_uk Ko (libre : $_uf Ko)"
+	step "espace utilisé sur la destination : $_uk Ko (libre : $_uf Ko)"
 }
 
 human_kb() { # Ko -> texte lisible

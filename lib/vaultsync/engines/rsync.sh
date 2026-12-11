@@ -30,13 +30,14 @@ rsync_run() {
 	_rr=$?
 	cat "$WORK_DIR/out" >>"$RUN_LOG"
 	sed 's/^/[rsync] /' "$WORK_DIR/err" >>"$RUN_LOG"
+	recap_rsync_fails "$WORK_DIR/err"
 	if [ "$DRY_RUN" -eq 1 ]; then
 		grep -v -e '^$' -e '^Number of' -e '^Total' -e '^Literal' -e '^Matched' \
 			-e '^File list' -e '^sent ' -e '^total size' "$WORK_DIR/out"
 	fi
 	_nf=$(sed -n 's/^Number of regular files transferred: //p' "$WORK_DIR/out")
 	_vol=$(sed -n 's/^Total transferred file size: //p' "$WORK_DIR/out")
-	[ -n "$_nf" ] && log INFO "fichiers transférés : $_nf, volume : ${_vol:-?}"
+	[ -n "$_nf" ] && step "fichiers transférés : $_nf, volume : ${_vol:-?}"
 	case $_rr in
 	0) return 0 ;;
 	24)
@@ -97,7 +98,7 @@ mode_full_rsync() {
 	rsync_run "$@" "$(src_arg)" "$RDEST/full/$RUN_STAMP.partial/" || return
 	remote_sh "mv -- $QD/full/$RUN_STAMP.partial $QD/full/$RUN_STAMP" ||
 		{ remote_fail $? "finalisation de la copie complète impossible"; return; }
-	log INFO "copie complète : $DEST_PATH/full/$RUN_STAMP${_prev:+ (liens durs vers $_prev)}"
+	step "copie complète : $DEST_PATH/full/$RUN_STAMP${_prev:+ (liens durs vers $_prev)}"
 }
 
 archive_upload_rsync() {

@@ -51,7 +51,7 @@ mode_archive() {
 	fi
 	ARCH_FILE=$WORK_DIR/$ARCH_NAME
 	ARCH_SIZE=$(wc -c <"$ARCH_FILE" | tr -d ' ')
-	log INFO "archive créée : $ARCH_NAME ($ARCH_SIZE octets)"
+	step "archive créée : $ARCH_NAME ($ARCH_SIZE octets)"
 	if command -v sha256sum >/dev/null 2>&1; then
 		(cd "$WORK_DIR" && sha256sum -- "$ARCH_NAME" >"$ARCH_NAME.sha256")
 	elif command -v shasum >/dev/null 2>&1; then

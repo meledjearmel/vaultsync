@@ -126,6 +126,13 @@ log() {
 		glog_rotate
 		printf '%s\n' "$_line" >>"$GLOBAL_LOG" 2>/dev/null || :
 	fi
+	# erreurs et avertissements : aussi dans le récapitulatif de l'exécution
+	if [ -n "${RECAP_FILE:-}" ]; then
+		case $_lv in
+		ERROR) printf '[%s] [ERREUR] %s\n' "$(date '+%d/%m/%Y %H:%M:%S')" "$*" >>"$RECAP_FILE" 2>/dev/null ;;
+		WARN) printf '[%s] [ATTENTION] %s\n' "$(date '+%d/%m/%Y %H:%M:%S')" "$*" >>"$RECAP_FILE" 2>/dev/null ;;
+		esac
+	fi
 	case $_lv in
 	ERROR | WARN) printf '%s\n' "$_line" >&2 ;;
 	*)

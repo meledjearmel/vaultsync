@@ -70,7 +70,7 @@ lftp_copy() { # dossier_cible options_mirror
 
 lftp_stats() {
 	_nf=$(grep -c -e '^Transferring file' -e '^put ' "$WORK_DIR/out")
-	log INFO "fichiers transférés : $_nf"
+	step "fichiers transférés : $_nf"
 }
 
 check_lftp() {
@@ -114,7 +114,7 @@ mode_full_lftp() {
 		printf 'mv %s %s\n' "$(lq "$_p.partial")" "$(lq "$_p")"
 	} | lftp_run || { engine_fail $? "copie complète $J_protocol en échec"; return; }
 	lftp_stats
-	log INFO "copie complète : $_p"
+	step "copie complète : $_p"
 }
 
 archive_upload_lftp() {

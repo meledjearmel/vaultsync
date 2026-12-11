@@ -119,14 +119,14 @@ job_attempt() {
 	precheck_remote || return
 	for _m in incremental full archive; do
 		case " $_modes " in *" $_m "*) ;; *) continue ;; esac
-		log INFO "mode $_m : début"
+		step "mode $_m : début"
 		if [ "$_m" = archive ]; then mode_archive; else "mode_${_m}_$ENGINE"; fi
 		_mrc=$?
 		if [ "$_mrc" -ne 0 ]; then
 			log ERROR "mode $_m : échec (code $_mrc)"
 			return "$_mrc"
 		fi
-		log INFO "mode $_m : terminé"
+		step "mode $_m : terminé"
 	done
 	retention_apply
 }
@@ -171,7 +171,7 @@ job_execute() {
 	[ "$J_job_timeout" -gt 0 ] && _deadline=$(($(now_epoch) + J_job_timeout))
 	while :; do
 		ATTEMPTS=$((ATTEMPTS + 1))
-		log INFO "tentative $ATTEMPTS/$_max"
+		if [ "$ATTEMPTS" -gt 1 ]; then step "tentative $ATTEMPTS/$_max"; else log INFO "tentative $ATTEMPTS/$_max"; fi
 		job_attempt
 		_arc=$?
 		if [ "$_arc" -eq 0 ]; then
@@ -214,8 +214,13 @@ job_execute() {
 # sauf job_timeout ; le code rendu est celui du premier échec.
 run_targets() {
 	if [ -z "$J_destinations" ]; then
+		_rtd=${D_name:-$J_protocol${J_host:+ $J_host}}
+		_rts0=$(now_epoch)
+		step "[$_rtd] envoi vers $J_protocol${J_host:+ $J_host} dossier $J_destination"
 		job_execute
-		return
+		_rtrc=$?
+		recap_target_end "$_rtd" "$_rtrc" $(($(now_epoch) - _rts0))
+		return "$_rtrc"
 	fi
 	_rtjob=$J_name
 	_rtfirst=0; _rtatt=0; _rti=0
@@ -228,7 +233,10 @@ run_targets() {
 			_rtrc=$E_TIMEOUT
 		else
 			target_apply "$_rtjob" "$_rtd" "$_rtp" "$_rtm"
+			_rts0=$(now_epoch)
 			log INFO "== destination $_rti/$_rtn : $_rtd ($J_protocol${J_host:+ $J_host}) dossier $_rtp mode $J_mode =="
+			recap_rule
+			recap_line "[$_rtd] destination $_rti/$_rtn : $J_protocol${J_host:+ $J_host} dossier $_rtp mode $J_mode"
 			job_execute </dev/null
 			_rtrc=$?
 			[ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"
@@ -237,6 +245,7 @@ run_targets() {
 		fi
 		if [ "$_rtrc" -eq 0 ]; then _rts=success; else _rts=failure; fi
 		log INFO "destination $_rtd : $_rts (code $_rtrc)"
+		recap_target_end "$_rtd" "$_rtrc" $(($(now_epoch) - ${_rts0:-$(now_epoch)}))
 		[ "$_rtrc" -ne 0 ] && [ "$_rtfirst" -eq 0 ] && _rtfirst=$_rtrc
 		if [ "$DRY_RUN" -eq 0 ]; then
 			status_write "$_rtjob" "target_$_rti=$_rtd:$_rtp" "target_${_rti}_status=$_rts" \
@@ -257,13 +266,13 @@ EOF
 run_hook() {
 	if [ "$1" = success ]; then _hk=$J_on_success; else _hk=$J_on_failure; fi
 	[ -n "$_hk" ] || return 0
-	log INFO "hook on_$1 : exécution"
+	step "hook on_$1 : exécution"
 	VAULTSYNC_JOB=$J_name VAULTSYNC_STATUS=$1 VAULTSYNC_EXIT_CODE=$2 \
 		VAULTSYNC_LOG=$RUN_LOG VAULTSYNC_DURATION=$3 VAULTSYNC_ATTEMPTS=${ATTEMPTS:-0} \
 		VAULTSYNC_TEST=${4:-0} sh -c "$_hk" >>"$RUN_LOG" 2>&1 </dev/null
 	_hrc=$?
 	if [ "$_hrc" -eq 0 ]; then
-		log INFO "hook on_$1 : terminé"
+		step "hook on_$1 : terminé"
 	else
 		log WARN "hook on_$1 : échec (code $_hrc)"
 	fi
@@ -304,7 +313,7 @@ notify_deliver() { # sujet titre tags message -> ntfy/webhook et e-mail réglés
 	_nrc=0
 	if [ -n "$G_notify_url" ]; then
 		if notify_post "$G_notify_url" "$2" "$3" "$_nm" >/dev/null 2>>"${RUN_LOG:-/dev/null}"; then
-			log INFO "notification envoyée ($G_notify_url)"
+			step "notification envoyée ($G_notify_url)"
 		else
 			log WARN "notification : envoi vers $G_notify_url impossible"; _nrc=1
 		fi
@@ -319,7 +328,7 @@ notify_deliver() { # sujet titre tags message -> ntfy/webhook et e-mail réglés
 			false
 		fi 2>>"${RUN_LOG:-/dev/null}"
 		if [ $? -eq 0 ]; then
-			log INFO "e-mail envoyé à $G_notify_email"
+			step "e-mail envoyé à $G_notify_email"
 		else
 			log WARN "e-mail vers $G_notify_email impossible (sendmail ou mail requis)"; _nrc=1
 		fi
@@ -374,10 +383,13 @@ run_job_invalid() { # job
 	CUR_JOB=$1
 	mkdir -p "$LOG_DIR/jobs/$1"
 	RUN_LOG=$LOG_DIR/jobs/$1/$(date '+%Y%m%d-%H%M%S')-$$.log
+	_start=$(now_epoch)
+	recap_start "$1"
 	log ERROR "configuration invalide : job non exécuté (voir '$PROG check')"
 	status_write "$1" "last_end=$(now_iso)" "last_status=failure" "last_rc=$E_CONFIG" "last_log=$RUN_LOG"
 	run_hook failure "$E_CONFIG" 0
 	notify_send failure "$E_CONFIG" 0
+	recap_finish failure "$E_CONFIG" 0 "$_start"
 	exit "$E_CONFIG"
 }
 
@@ -420,6 +432,7 @@ run_job() {
 	RUN_LOG=$LOG_DIR/jobs/$1/$(date '+%Y%m%d-%H%M%S')-$$$_suffix.log
 	_start=$(now_epoch)
 	_start_iso=$(now_iso)
+	recap_start "$1"
 	log INFO "début : ${J_destinations:+destinations=$J_destinations }${J_protocol:+protocole=$J_protocol hote=$J_host }mode=$J_mode dry_run=$DRY_RUN log=$RUN_LOG"
 
 	_rc=$E_OK
@@ -453,7 +466,7 @@ run_job() {
 		status_write "$1" "last_start=$_start_iso" "last_start_epoch=$_start" "last_end=$(now_iso)" \
 			"last_status=$_st" "last_rc=$_rc" "last_duration=$_dur" "last_log=$RUN_LOG" \
 			"last_attempts=${ATTEMPTS:-0}"
-		find "$LOG_DIR/jobs/$1" -type f -name '*.log' -mtime +"$G_log_retention_days" -exec rm -f {} \; 2>/dev/null
+		find "$LOG_DIR/jobs/$1" -type f \( -name '*.log' -o -name '*.recap.txt' \) -mtime +"$G_log_retention_days" -exec rm -f {} \; 2>/dev/null
 	else
 		status_write "$1" "last_dry_run=$(now_iso)" "last_dry_status=$_st" "last_dry_log=$RUN_LOG"
 	fi
@@ -465,6 +478,7 @@ run_job() {
 		# sans python3 : page statique régénérée après chaque job (SPEC §12)
 		has_python || web_static >/dev/null 2>&1
 	fi
+	recap_finish "$_st" "$_rc" "$(($(now_epoch) - _start))" "$_start"
 	exit "$_rc"
 }
 
