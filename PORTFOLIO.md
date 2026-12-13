@@ -1,13 +1,13 @@
 # PORTFOLIO — VaultSync
 
 Fiche de mise en portfolio du projet. Tenue à jour pendant le développement ; un champ inconnu reste vide, rien n'est inventé.
-Dernière mise à jour : 2026-12-10.
+Dernière mise à jour : 2026-12-13.
 
 ## Identité
 - Nom : VaultSync
 - Slug : vaultsync
 - Dépôt GitHub : meledjearmel/vaultsync (public, licence MIT)
-- Étude de cas sur le portfolio : brouillon n°30 (https://armeldev.xyz/console/projects/30/edit), à relire et publier par Armel
+- Étude de cas sur le portfolio : projet n°30, publié (https://armeldev.xyz/fr/projects/vaultsync) ; mise à jour du 2026-12-10 proposée en révision n°117, à appliquer par Armel dans l'administration
 - Projet lié : wd (autre outil en Bash)
 
 ## Cadre
@@ -24,6 +24,7 @@ Outil de sauvegarde planifiée pour serveurs Linux, installé sur le serveur sou
 ## Défis
 - Sauvegardes qui partent à l'heure, se terminent et se restaurent : coupures réseau, jobs qui se chevauchent, serveur éteint à l'heure prévue.
 - Ne jamais toucher au reste du crontab, ne jamais laisser de mot de passe dans une configuration ou un log.
+- Savoir après coup ce qui s'est passé à chaque exécution, même si le serveur source est perdu.
 - Prouver qu'une sauvegarde se restaure, et restaurer une base sans jamais écraser la base en service.
 - Rester portable : dash comme bash, plusieurs distributions, installation des dépendances manquantes.
 
@@ -37,6 +38,7 @@ Ajouts depuis la première version :
 - Partage SMB monté automatiquement le temps de la sauvegarde, pour l'incrémental sans fstab.
 - Duplication d'un job, export/import de la configuration sans mot de passe, mise à jour depuis la page web (git).
 - Rangement des destinations en fichiers/ et bases/, avec déplacement des sauvegardes existantes par renommage sur le serveur distant.
+- Trace de chaque exécution : un récapitulatif horodaté (déclencheur, étapes, erreurs, fichiers non copiés avec la raison, bilan, durée), un historique consultable (commandes history et recap, onglet Journal de la page web), et une copie des journaux dans journaux/ sur chaque destination, supprimée avec les sauvegardes qu'elle décrit.
 
 ## Résultat
 - 12 suites de tests sous dash et bash (plus de 1 100 vérifications par shell), dans un conteneur Debian avec de vrais serveurs SFTP, FTP/FTPS, SMB, MariaDB et PostgreSQL.
@@ -78,4 +80,5 @@ POSIX Shell, Bash, Python, Linux, Debian, Docker, Git, GitHub, MariaDB, PostgreS
 - Les planifications cron libres ne sont pas rattrapées après un arrêt.
 - Mode pull absent (hors v1).
 - Non couvert par les tests automatiques : rsync sur un vrai sshd, montage CIFS réel (simulé), saisie masquée sur un terminal réel, ssh-copy-id réel, installation réelle de paquets, connexion aux bases en root par socket local, formulaire web de restauration de base.
+- La liste des fichiers non copiés n'est fournie que par rsync (SSH, SMB monté) ; avec FTP, FTPS et smbclient, seules les erreurs apparaissent.
 - Aucun usage en production prouvé à ce jour.
