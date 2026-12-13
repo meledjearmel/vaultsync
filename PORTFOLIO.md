@@ -7,7 +7,7 @@ Dernière mise à jour : 2026-12-13.
 - Nom : VaultSync
 - Slug : vaultsync
 - Dépôt GitHub : meledjearmel/vaultsync (public, licence MIT)
-- Étude de cas sur le portfolio : projet n°30, publié (https://armeldev.xyz/fr/projects/vaultsync) ; mise à jour du 2026-12-10 proposée en révision n°117, à appliquer par Armel dans l'administration
+- Étude de cas sur le portfolio : projet n°30, publié (https://armeldev.xyz/fr/projects/vaultsync) ; mise à jour du 2026-12-13 (trace de chaque exécution) proposée en révision n°118, à appliquer par Armel dans l'administration
 - Projet lié : wd (autre outil en Bash)
 
 ## Cadre
