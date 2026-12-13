@@ -106,7 +106,7 @@ journal_upload_smb() { # fichiers -> DEST/journaux/
 }
 
 list_smb() {
-	for _d in history full archives journaux; do
+	for _d in incremental history full archives journaux; do
 		smb_run "ls \"$DEST_PATH/$_d/*\"" >/dev/null 2>&1 || continue
 		awk -v d="$_d" '$1 != "." && $1 != ".." && NF >= 3 && $2 ~ /^[A-Z]+$/ { print d "/" $1 }' "$WORK_DIR/out"
 	done

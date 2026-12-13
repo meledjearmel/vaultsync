@@ -25,6 +25,7 @@ touch -d '2020-01-01 00:00' "$TMP/src/a.txt" "$TMP/src/b.bin" "$TMP/src/sous/c.t
 PASS=0
 FAIL=0
 vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+cur() { printf "%s/incremental/%s" "$1" "$(ls -1 "$1/incremental" 2>/dev/null | grep -x "[0-9]\{8\}-[0-9]\{6\}" | tail -n 1)"; }
 code() { # description code_attendu commande...
 	_d=$1; _w=$2; shift 2
 	"$@" >"$TMP/out" 2>&1 </dev/null
@@ -78,7 +79,7 @@ ok 'rien à afficher' test ! -s "$TMP/out"
 # --- copie incrémentale ---
 code 'sauvegarde copie' 0 vs run copie
 code 'test de restauration : copie relisible' 0 vs verify copie
-ok 'fichiers comparés' grep -q 'copie : OK - 3 fichier(s) relu(s) et identique(s) (current)' "$TMP/out"
+ok 'fichiers comparés' grep -q 'copie : OK - 3 fichier(s) relu(s) et identique(s) (incremental/' "$TMP/out"
 code 'verify --last' 0 vs verify --last copie
 ok 'statut enregistré' grep -q '^ok	20' "$TMP/out"
 
@@ -90,13 +91,13 @@ printf 'contenu a.txt\n' >"$TMP/src/a.txt"
 touch -d '2020-01-01 00:00' "$TMP/src/a.txt"
 
 # altération de la copie distante
-printf 'abîmé\n' >"$TMP/remote/copie/current/b.bin"
+printf 'abîmé\n' >"$(cur "$TMP/remote/copie")/b.bin"
 code 'copie altérée détectée -> 9' 9 vs verify copie
 ok 'fichier nommé' grep -q 'ÉCHEC - fichier b.bin différent' "$TMP/out"
 code 'statut failure' 0 vs verify --last copie
 ok 'failure enregistré' grep -q '^failure	' "$TMP/out"
-rm -f "$TMP/remote/copie/current/sous/c.txt"
-cp "$TMP/src/b.bin" "$TMP/remote/copie/current/b.bin"
+rm -f "$(cur "$TMP/remote/copie")/sous/c.txt"
+cp "$TMP/src/b.bin" "$(cur "$TMP/remote/copie")/b.bin"
 code 'fichier disparu de la copie -> 9' 9 vs verify copie
 ok 'fichier introuvable expliqué' grep -q 'sous/c.txt introuvable' "$TMP/out"
 
@@ -130,7 +131,7 @@ GLOBAL_EXTRA="notify_url=http://127.0.0.1:$NPORT/alerte"
 jobs_conf
 code 'tous les jobs : succès' 0 vs verify --send
 ok 'pas d alerte si tout va bien' test ! -s "$TMP/notif"
-printf 'abîmé\n' >"$TMP/remote/copie/current/a.txt"
+printf 'abîmé\n' >"$(cur "$TMP/remote/copie")/a.txt"
 code 'tous les jobs : un échec' 9 vs verify --send
 ok 'alerte reçue' grep -q 'test de restauration|vaultsync sur .* : 1 sauvegarde(s) non restaurable(s)' "$TMP/notif"
 ok 'job en échec nommé dans l alerte' grep -q 'copie : ÉCHEC' "$TMP/notif"

@@ -417,9 +417,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         def label(p):
             if p == "current":
-                return "Dernière copie (incrémentale)"
+                return "Dernière copie (ancien incrémental, current/)"
             m = re.search(r"(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)", p)
             when = " du %s/%s/%s à %s:%s UTC" % (m.group(3), m.group(2), m.group(1), m.group(4), m.group(5)) if m else ""
+            if p.startswith("incremental/"):
+                return "Incrémentale" + when
             return ("Archive%s%s" % (when, " (chiffrée)" if p.endswith(".gpg") else "")) if p.startswith("archives/") else "Copie complète" + when
         rows = "".join('<label class="check"><input type="radio" name="point" value="%s|%s" required%s>%s <span class="sub">%s</span></label>'
                        % (esc(d), esc(p), " checked" if i == 0 else "", esc(label(p)), esc("sur " + d if d != "-" else p))

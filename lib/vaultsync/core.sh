@@ -24,7 +24,7 @@ E_TIMEOUT=13     # job_timeout dépassé
 E_NOTIMPL=20     # fonctionnalité pas encore disponible
 
 JOB_KEYS='enabled protocol host user port source destination mode schedule
-retention_days delete exclude gpg gpg_recipient ssh_key secrets_file
+retention_days full_every_days delete exclude gpg gpg_recipient ssh_key secrets_file
 on_success on_failure retries retry_delay retry_backoff job_timeout min_free_mb
 smb_share smb_mount tls_verify destinations
 db_type db_names db_host db_port db_user db_secrets_file'
@@ -174,8 +174,11 @@ abs_path() {
 
 # --- Outils communs aux transferts ------------------------------------------
 # Arborescence gérée sur la destination D (périmètre du job, SPEC §6 et §13) :
-#   D/current/              miroir incrémental
-#   D/history/STAMP/        fichiers remplacés ou supprimés par l'incrémental
+#   D/incremental/STAMP/    incrémental, un dossier par exécution. rsync : dossier
+#                           complet (fichiers inchangés en liens durs). lftp :
+#                           nouveaux et modifiés seulement, chaîne partant d'une
+#                           base (STAMP.base), suppressions listées dans STAMP.deleted
+#   D/current/, D/history/  ancienne organisation de l'incrémental (lue, plus écrite)
 #   D/full/STAMP/           copies complètes (fichiers identiques en liens durs)
 #   D/archives/JOB-STAMP.tar.gz[.gpg][.sha256]
 # STAMP = AAAAMMJJ-HHMMSS en UTC. La rétention ne touche qu'à ces noms.

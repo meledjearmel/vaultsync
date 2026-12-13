@@ -268,7 +268,7 @@ cmd_restore_db() {
 	[ "${#_new}" -le 63 ] || die "$E_USAGE" "nom de base trop long : $_new"
 	[ "$_new" != "$_db" ] || die "$E_USAGE" "la restauration va dans une base neuve : choisissez un autre nom que $_db"
 	case $_pt in
-	current | full/[0-9]*-[0-9]* | archives/*.tar.gz | archives/*.tar.gz.gpg) ;;
+	current | full/[0-9]*-[0-9]* | incremental/[0-9]*-[0-9]* | archives/*.tar.gz | archives/*.tar.gz.gpg) ;;
 	*) die "$E_USAGE" "point invalide : $_pt (voir '$PROG restore list $_job')" ;;
 	esac
 	case $_pt in *..* | */*/* | *[!A-Za-z0-9_./-]*) die "$E_USAGE" "point invalide : $_pt" ;; esac
@@ -294,7 +294,7 @@ cmd_restore_db() {
 		_f=$WORK_DIR/x/$(basename -- "$J_source")/$_db$DB_EXT
 		;;
 	*)
-		restore_get_file "$_pt/$_db$DB_EXT" "$WORK_DIR" >>"$RUN_LOG" 2>&1
+		restore_point_file "$_pt" "$_db$DB_EXT" "$WORK_DIR" >>"$RUN_LOG" 2>&1
 		_f=$WORK_DIR/$_db$DB_EXT
 		;;
 	esac

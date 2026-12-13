@@ -55,8 +55,17 @@ conf() { # protocole destination mode [options...]
 	chmod 600 "$VAULTSYNC_CONFIG"
 }
 
-mk_old() { # base locale de la destination
+last_inc() { # base -> dernier dossier incremental/STAMP
+	ls -1 "$1/incremental" 2>/dev/null | grep -x '[0-9]\{8\}-[0-9]\{6\}' | tail -n 1
+}
+
+mk_old() { # base locale de la destination [chaine : vieille chaîne lftp]
 	mkdir -p "$1/history/20200101-000000" "$1/full/20200101-000000" "$1/full/20200102-000000" "$1/archives"
+	mkdir -p "$1/incremental/20200101-000000" "$1/incremental/20200102-000000"
+	if [ "${2:-}" = chaine ]; then
+		: >"$1/incremental/20200101-000000.base"
+		: >"$1/incremental/20200102-000000.deleted"
+	fi
 	: >"$1/archives/j-20200101-000000.tar.gz"
 	: >"$1/archives/j-20200105-000000.tar.gz"
 	: >"$1/archives/notes.txt"
@@ -64,6 +73,9 @@ mk_old() { # base locale de la destination
 
 check_retention() { # base locale
 	ok "$P : vieil history supprimé" test ! -e "$1/history/20200101-000000"
+	ok "$P : vieux incrémentaux supprimés" test ! -e "$1/incremental/20200101-000000" -a ! -e "$1/incremental/20200102-000000"
+	ok "$P : marqueurs de la vieille chaîne supprimés" test ! -e "$1/incremental/20200101-000000.base" -a ! -e "$1/incremental/20200102-000000.deleted"
+	ok "$P : incrémental du jour gardé" test -n "$(last_inc "$1")"
 	ok "$P : vieille copie complète supprimée" test ! -e "$1/full/20200101-000000"
 	ok "$P : copie complète la plus récente gardée" test -d "$1/full/20200102-000000"
 	ok "$P : vieille archive supprimée" test ! -e "$1/archives/j-20200101-000000.tar.gz"
@@ -90,16 +102,34 @@ for P in sftp ftp ftps; do
 	ok "$P : dry-run ne crée rien" test ! -e "$BASE"
 	ok "$P : dry-run annonce a.txt" grep -q 'a.txt' "$TMP/out"
 	code "$P : run incrémental" 0 vs run j
-	ok "$P : a.txt copié" test "$(cat "$BASE/current/a.txt" 2>/dev/null)" = v1
-	ok "$P : sous-dossier copié" test -f "$BASE/current/sub/b.txt"
-	ok "$P : exclusion" test ! -e "$BASE/current/x.tmp"
+	I1=$(last_inc "$BASE")
+	ok "$P : dossier du jour créé" test -n "$I1"
+	ok "$P : a.txt copié" test "$(cat "$BASE/incremental/$I1/a.txt" 2>/dev/null)" = v1
+	ok "$P : sous-dossier copié" test -f "$BASE/incremental/$I1/sub/b.txt"
+	ok "$P : exclusion" test ! -e "$BASE/incremental/$I1/x.tmp"
+	ok "$P : première fois = base" test -f "$BASE/incremental/$I1.base"
 	sleep 1
 	echo v2 >"$SRC/a.txt"
+	echo c >"$SRC/c.txt"
 	rm "$SRC/sub/b.txt"
-	common incremental delete=yes
-	code "$P : run delete=yes" 0 vs run j
-	ok "$P : a.txt mis à jour" test "$(cat "$BASE/current/a.txt")" = v2
-	ok "$P : b.txt supprimé" test ! -e "$BASE/current/sub/b.txt"
+	code "$P : run incrémental 2" 0 vs run j
+	I2=$(last_inc "$BASE")
+	ok "$P : nouveau dossier du jour" test "$I2" != "$I1"
+	ok "$P : modifié envoyé" test "$(cat "$BASE/incremental/$I2/a.txt" 2>/dev/null)" = v2
+	ok "$P : nouveau envoyé" test -f "$BASE/incremental/$I2/c.txt"
+	ok "$P : inchangé non renvoyé" test ! -e "$BASE/incremental/$I2/sub"
+	ok "$P : suppression notée" grep -qx 'sub/b.txt' "$BASE/incremental/$I2.deleted"
+	ok "$P : pas de nouvelle base" test ! -e "$BASE/incremental/$I2.base"
+	ok "$P : jour précédent intact" test "$(cat "$BASE/incremental/$I1/a.txt")" = v1
+	sleep 1
+	code "$P : run sans changement" 0 vs run j
+	ok "$P : dossier vide si rien n a changé" test -z "$(ls -A "$BASE/incremental/$(last_inc "$BASE")")"
+	sleep 1
+	common incremental full_every_days=0
+	code "$P : full_every_days=0" 0 vs run j
+	ok "$P : full_every_days=0 : pas de nouvelle base" test ! -e "$BASE/incremental/$(last_inc "$BASE").base"
+	rm "$SRC/c.txt"
+	echo b >"$SRC/sub/b.txt"
 
 	common full
 	code "$P : full 1" 0 vs run j
@@ -116,7 +146,7 @@ for P in sftp ftp ftps; do
 	rm -rf "$BASE"
 	common incremental retention_days=7
 	code "$P : run avant rétention" 0 vs run j
-	mk_old "$BASE"
+	mk_old "$BASE" chaine
 	code "$P : dry-run rétention" 0 vs dry-run j
 	ok "$P : dry-run annonce la suppression" grep -q 'supprimerait.*history/20200101-000000' "$TMP/out"
 	ok "$P : dry-run ne supprime rien" test -d "$BASE/history/20200101-000000"
@@ -184,11 +214,13 @@ code 'smb monté : non monté -> 8' 8 vs run j
 ok 'smb monté : rien écrit' test ! -e "$BASE"
 export VAULTSYNC_SKIP_MOUNTCHECK=1
 code 'smb monté : run' 0 vs run j
-ok 'smb monté : a.txt' test -f "$BASE/current/a.txt"
+ok 'smb monté : a.txt' test -f "$BASE/incremental/$(last_inc "$BASE")/a.txt"
 sleep 1
 echo v3 >"$SRC/a.txt"
 code 'smb monté : run 2' 0 vs run j
-ok 'smb monté : historique conservé' grep -qx v1 "$BASE"/history/*/a.txt
+ok 'smb monté : jour précédent intact' grep -qx v1 "$BASE/incremental/$(ls -1 "$BASE/incremental" | head -n 1)/a.txt"
+ok 'smb monté : nouveau jour à jour' grep -qx v3 "$BASE/incremental/$(last_inc "$BASE")/a.txt"
+ok 'smb monté : inchangé en lien dur' test "$(ls -i "$BASE/incremental/$(ls -1 "$BASE/incremental" | head -n 1)/sub/b.txt" | cut -d' ' -f1)" = "$(ls -i "$BASE/incremental/$(last_inc "$BASE")/sub/b.txt" | cut -d' ' -f1)"
 mk_old "$BASE"
 code 'smb monté : rétention' 0 vs run j
 check_retention "$BASE"
@@ -235,7 +267,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 export VAULTSYNC_MOUNT_NOROOT=1
 code 'smb auto : run' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j
-ok 'smb auto : a.txt dans le partage' test "$(cat "$TMP/share/rt/current/a.txt" 2>/dev/null)" = v1
+ok 'smb auto : a.txt dans le partage' test "$(cat "$TMP/share/rt/incremental/$(last_inc "$TMP/share/rt")/a.txt" 2>/dev/null)" = v1
 ok 'smb auto : démonté après le run' test ! -s "$TMP/mounted"
 ok 'smb auto : point de montage retiré' test -z "$(ls -A "$MP" 2>/dev/null)"
 ok 'smb auto : identifiants passés à mount' grep -q '^username=tester$' "$TMP/mount.cred"
@@ -244,11 +276,12 @@ ok 'smb auto : partage et point propre au processus' grep -q "//127.0.0.1/backup
 sleep 1
 echo v4 >"$SRC/a.txt"
 code 'smb auto : run 2' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" run j
-ok 'smb auto : a.txt mis à jour' test "$(cat "$TMP/share/rt/current/a.txt")" = v4
-ok 'smb auto : ancienne version dans history (incrémental)' grep -qx v1 "$TMP/share/rt"/history/*/a.txt
+ok 'smb auto : a.txt mis à jour' test "$(cat "$TMP/share/rt/incremental/$(last_inc "$TMP/share/rt")/a.txt")" = v4
+ok 'smb auto : jour précédent intact' grep -qx v1 "$TMP/share/rt/incremental/$(ls -1 "$TMP/share/rt/incremental" | head -n 1)/a.txt"
 code 'smb auto : points de restauration (partage monté)' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" restore list j
-ok 'smb auto : current listé' grep -q current "$TMP/out"
-code 'smb auto : restauration' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" restore j - current "$TMP/r-auto"
+IP=$(grep -o 'incremental/[0-9-]*' "$TMP/out" | head -n 1)
+ok 'smb auto : incrémental listé' test -n "$IP"
+code 'smb auto : restauration' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" restore j - "$IP" "$TMP/r-auto"
 ok 'smb auto : fichier restauré' test "$(cat "$TMP/r-auto/a.txt" 2>/dev/null)" = v4
 code 'smb auto : test de restauration' 0 env PATH="$FB:$PATH" "$SHELL_UNDER_TEST" "$SCRIPT" verify j
 ok 'smb auto : démonté après restauration et test' test ! -s "$TMP/mounted"
@@ -290,9 +323,22 @@ for P in sftp ftps smb mnt; do
 	code "$P : restaurer l'archive" 0 vs restore j - "$AP" "$TMP/r-$P-arch"
 	ok "$P : archive identique" diff -r "$SRC" "$TMP/r-$P-arch/$(basename "$SRC")"
 	if [ "$P" != smb ]; then
-		ok "$P : current listé" grep -q current "$TMP/points"
-		code "$P : restaurer la dernière copie" 0 vs restore j - current "$TMP/r-$P-cur"
+		IP=$(grep -o "incremental/[0-9-]*" "$TMP/points" | head -n 1)
+		ok "$P : incrémental listé" test -n "$IP"
+		code "$P : restaurer le dernier incrémental" 0 vs restore j - "$IP" "$TMP/r-$P-cur"
 		ok "$P : dernière copie identique" diff -r "$SRC" "$TMP/r-$P-cur"
+		# jour suivant : un fichier modifié, un supprimé, un ajouté
+		sleep 1
+		echo v9 >"$SRC/a.txt"; rm "$SRC/sub/b.txt"; echo n >"$SRC/n.txt"
+		code "$P : incrémental du lendemain" 0 vs run j
+		code "$P : restore list 2" 0 vs restore list j
+		IP2=$(grep -o "incremental/[0-9-]*" "$TMP/out" | head -n 1)
+		ok "$P : nouveau point" test -n "$IP2" -a "$IP2" != "$IP"
+		code "$P : restaurer le lendemain" 0 vs restore j - "$IP2" "$TMP/r-$P-j2"
+		ok "$P : lendemain identique (suppression appliquée)" diff -r "$SRC" "$TMP/r-$P-j2"
+		code "$P : restaurer la veille" 0 vs restore j - "$IP" "$TMP/r-$P-j1"
+		ok "$P : veille : ancienne version" test "$(cat "$TMP/r-$P-j1/a.txt")" = v1 -a -f "$TMP/r-$P-j1/sub/b.txt" -a ! -e "$TMP/r-$P-j1/n.txt"
+		echo v1 >"$SRC/a.txt"; echo b >"$SRC/sub/b.txt"; rm "$SRC/n.txt"
 	fi
 	code "$P : espace utilisé" 0 vs usage --porcelain j
 	ok "$P : taille mesurée sur la destination" awk -F'\t' '$2 == "-" && $3 > 0 { f = 1 } END { exit !f }' "$TMP/out"
@@ -331,7 +377,7 @@ for P in ftp sftp; do
 	conf "$P" "rt/rg-$P" incremental host=127.0.0.1 user=tester "$AUTH"
 	code "rangement $P : run" 0 vs run j
 	code "rangement $P" 0 vs reorganize --apply
-	ok "rangement $P : déplacé" test -f "$HOME/rt/fichiers/rg-$P/current/a.txt"
+	ok "rangement $P : déplacé" test -f "$HOME/rt/fichiers/rg-$P/incremental/$(last_inc "$HOME/rt/fichiers/rg-$P")/a.txt"
 	ok "rangement $P : ancien parti" test ! -e "$HOME/rt/rg-$P"
 	code "rangement $P : run au nouvel endroit" 0 vs run j
 done

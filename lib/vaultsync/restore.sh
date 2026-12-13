@@ -4,7 +4,8 @@
 #
 # Rien n'est jamais écrasé : la restauration va dans un dossier qui n'existe
 # pas encore (ou vide). On compare puis on recopie soi-même ce qu'il faut.
-# Points de restauration : current (incrémental), full/STAMP, archives/NOM.
+# Points de restauration : incremental/STAMP, full/STAMP, archives/NOM, et
+# current (ancienne organisation de l'incrémental).
 
 restore_targets() { # job déjà chargé -> « destination<TAB>dossier » (- : connexion du job)
 	if [ -n "$J_destinations" ]; then
@@ -44,7 +45,7 @@ restore_open() { # prépare la connexion de la destination chargée
 # Points de la destination chargée, du plus récent au plus ancien
 restore_points() {
 	"list_$ENGINE" 2>/dev/null | awk '
-		/^full\/[0-9]{8}-[0-9]{6}$/ { print; next }
+		/^(full|incremental)\/[0-9]{8}-[0-9]{6}$/ { print; next }
 		/^archives\/[A-Za-z0-9_.-]+\.tar\.gz(\.gpg)?$/ { print }' | sort -r -t/ -k2
 	case $ENGINE in
 	rsync) remote_sh "test -d $QD/current" && printf 'current\n' ;;
@@ -61,6 +62,55 @@ restore_get_dir() { # point dossier_local
 	smb) smb_run "prompt off; recurse on; lcd \"$2\"; cd \"$DEST_PATH/$1\"; mget *" ||
 		engine_fail $? "téléchargement en échec" ;;
 	esac
+}
+
+# Chaîne incrémentale lftp menant au point : dossiers de la base au point, dans l'ordre
+incr_chain() { # STAMP -> liste dans $WORK_DIR/chain (« STAMP » ou « STAMP deleted »)
+	list_lftp >"$WORK_DIR/inc.list" 2>/dev/null
+	LC_ALL=C sort "$WORK_DIR/inc.list" | awk -v s="$1" '
+		/^incremental\/[0-9]{8}-[0-9]{6}$/ { n = substr($0, 13); if (n <= s) f[++k] = n; next }
+		/^incremental\/[0-9]{8}-[0-9]{6}\.base$/ { b[substr($0, 13, 15)] = 1; next }
+		/^incremental\/[0-9]{8}-[0-9]{6}\.deleted$/ { d[substr($0, 13, 15)] = 1 }
+		END {
+			for (i = k; i >= 1 && !b[f[i]]; i--) ;
+			if (i < 1) exit 1
+			for (; i <= k; i++) print f[i] (d[f[i]] ? " deleted" : "")
+		}' >"$WORK_DIR/chain"
+}
+
+# lftp : chaque dossier d'une chaîne ne contient que les changements du jour
+point_is_chain() { [ "$ENGINE" = lftp ] && case $1 in incremental/*) true ;; *) false ;; esac; }
+
+# Restaure une chaîne : base, puis chaque jour par-dessus, suppressions comprises
+restore_chain() { # incremental/STAMP dossier
+	incr_chain "${1#incremental/}" || { log ERROR "chaîne incomplète : la copie de base de $1 est introuvable"; return "$E_PRECHECK"; }
+	while read -r _cs _cd; do
+		log INFO "application de incremental/$_cs"
+		rm -rf "$WORK_DIR/day" && mkdir -p "$WORK_DIR/day"
+		restore_get_dir "incremental/$_cs" "$WORK_DIR/day" || return
+		cp -R "$WORK_DIR/day/." "$2/" || { log ERROR "copie dans $2 impossible"; return "$E_GENERIC"; }
+		[ -n "$_cd" ] || continue
+		restore_get_file "incremental/$_cs.deleted" "$WORK_DIR" || return
+		while IFS= read -r _gf; do
+			case /$_gf/ in //* | */../* | */./*) continue ;; esac
+			rm -f -- "$2/$_gf"
+		done <"$WORK_DIR/$_cs.deleted"
+	done <"$WORK_DIR/chain"
+	rm -rf "$WORK_DIR/day"
+}
+
+# Un fichier d'un point (chemin relatif au point) -> dossier local ; dans une
+# chaîne lftp, cherché du jour du point vers la base
+restore_point_file() { # point chemin dossier_local
+	if ! point_is_chain "$1"; then
+		restore_get_file "$1/$2" "$3"
+		return
+	fi
+	incr_chain "${1#incremental/}" || return 1
+	for _cs in $(cut -d' ' -f1 "$WORK_DIR/chain" | sort -r); do
+		restore_get_file "incremental/$_cs/$2" "$3" 2>/dev/null && [ -f "$3/${2##*/}" ] && return 0
+	done
+	return 1
 }
 
 restore_get_file() { # chemin_relatif dossier_local
@@ -127,7 +177,7 @@ cmd_restore() {
 	_job=$1 _rd=$2 _pt=$3
 	config_require_job "$_job"
 	case $_pt in
-	current | full/[0-9]*-[0-9]* | archives/*.tar.gz | archives/*.tar.gz.gpg) ;;
+	current | full/[0-9]*-[0-9]* | incremental/[0-9]*-[0-9]* | archives/*.tar.gz | archives/*.tar.gz.gpg) ;;
 	*) die "$E_USAGE" "point invalide : $_pt (voir '$PROG restore list $_job')" ;;
 	esac
 	case $_pt in *..* | */*/* | *[!A-Za-z0-9_./-]*) die "$E_USAGE" "point invalide : $_pt" ;; esac
@@ -152,6 +202,7 @@ cmd_restore() {
 	grep -qx -- "$_pt" "$WORK_DIR/points" || die "$E_USAGE" "point introuvable sur la destination : $_pt"
 	case $_pt in
 	archives/*) restore_archive "$_pt" "$_dir" ;;
+	incremental/*) if point_is_chain "$_pt"; then restore_chain "$_pt" "$_dir"; else restore_get_dir "$_pt" "$_dir"; fi ;;
 	*) restore_get_dir "$_pt" "$_dir" ;;
 	esac
 	_rrc=$?

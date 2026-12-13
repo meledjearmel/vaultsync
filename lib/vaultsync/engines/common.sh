@@ -157,6 +157,35 @@ classify_err() { # code fichier_erreurs
 	fi
 }
 
+is_excluded() { # chemin relatif -> 0 s'il correspond à un motif de $WORK_DIR/excludes
+	_xb=${1##*/}
+	while IFS= read -r _xp; do
+		[ -n "$_xp" ] || continue
+		# shellcheck disable=SC2254 # motif d'exclusion voulu
+		case $_xb in $_xp) return 0 ;; esac
+		# shellcheck disable=SC2254
+		case $1 in $_xp | ${_xp%/}/* | */${_xp%/}/*) return 0 ;; esac
+	done <"$WORK_DIR/excludes"
+	return 1
+}
+
+# État de la source : « chemin<TAB>taille<TAB>date », trié, exclusions appliquées
+src_manifest() {
+	if [ -d "$J_source" ]; then
+		(cd "$J_source" && find . -type f -printf '%P\t%s\t%T@\n') || return
+	elif [ -f "$J_source" ]; then
+		find "$J_source" -maxdepth 0 -printf '%f\t%s\t%T@\n'
+	else
+		return 1
+	fi | awk -F'\t' 'NF == 3' | if [ -s "$WORK_DIR/excludes" ]; then
+		while IFS='	' read -r _mp _ms _mt; do
+			is_excluded "$_mp" || printf '%s\t%s\t%s\n' "$_mp" "$_ms" "$_mt"
+		done
+	else
+		cat
+	fi | LC_ALL=C sort
+}
+
 engine_fail() { # code contexte -> journalise et retourne le code vaultsync
 	classify_err "$1" "$WORK_DIR/err"
 	log ERROR "$2 (code $1)$(grep -v '^[[:space:]]*$' "$WORK_DIR/err" | tail -n 1 | sed 's/^/ : /')"

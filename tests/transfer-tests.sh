@@ -22,6 +22,7 @@ PASS=0
 FAIL=0
 
 vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+last_inc() { ls -1 "$1/incremental" 2>/dev/null | grep -x "[0-9]\{8\}-[0-9]\{6\}" | tail -n 1; }
 
 ok() { # description commande...
 	_d=$1; shift
@@ -70,26 +71,41 @@ code 'dry-run incrémental' 0 vs dry-run web
 ok 'dry-run : rien copié' test ! -e "$DST"
 ok 'dry-run : affiche a.txt' grep -q 'a.txt' "$TMP/out"
 code 'run incrémental' 0 vs run web
-ok 'a.txt copié' test "$(cat "$DST/current/a.txt")" = v1
-ok 'sous-dossier copié' test -f "$DST/current/sub/b.txt"
-ok 'exclusion *.tmp' test ! -e "$DST/current/x.tmp"
+I1=$(last_inc "$DST")
+ok 'dossier du jour incremental/STAMP' test -n "$I1"
+ok 'a.txt copié' test "$(cat "$DST/incremental/$I1/a.txt")" = v1
+ok 'sous-dossier copié' test -f "$DST/incremental/$I1/sub/b.txt"
+ok 'exclusion *.tmp' test ! -e "$DST/incremental/$I1/x.tmp"
 ok 'stats journalisées' grep -q 'fichiers transférés' "$VAULTSYNC_LOG_DIR/vaultsync.log"
+ok 'pas de current ni history' test ! -e "$DST/current" -a ! -e "$DST/history"
 sleep 1
 echo v2 >"$SRC/a.txt"
 rm "$SRC/sub/b.txt"
+code 'dry-run incrémental 2' 0 vs dry-run web
+ok 'dry-run 2 : seul le modifié annoncé' sh -c 'grep -q "a.txt" "$1" && ! grep -q "sub/b.txt" "$1"' _ "$TMP/out"
 code 'run incrémental 2' 0 vs run web
-ok 'a.txt mis à jour' test "$(cat "$DST/current/a.txt")" = v2
-ok 'ancienne version dans history' grep -qx v1 "$DST"/history/*/a.txt
-ok 'delete=no : b.txt conservé' test -f "$DST/current/sub/b.txt"
-
-conf incremental 'delete=yes'
+I2=$(last_inc "$DST")
+ok 'un nouveau dossier par exécution' test "$I2" != "$I1"
+ok 'a.txt à jour dans le nouveau dossier' test "$(cat "$DST/incremental/$I2/a.txt")" = v2
+ok 'ancienne version dans le dossier précédent' test "$(cat "$DST/incremental/$I1/a.txt")" = v1
+ok 'b.txt supprimé : absent du nouveau dossier' test ! -e "$DST/incremental/$I2/sub/b.txt"
+ok 'b.txt gardé dans le dossier précédent' test -f "$DST/incremental/$I1/sub/b.txt"
+echo c >"$SRC/sub/c.txt"
 sleep 1
-code 'dry-run delete' 0 vs dry-run web
-ok 'dry-run delete annonce la suppression' grep -q 'deleting.*b.txt' "$TMP/out"
-ok 'dry-run delete ne supprime rien' test -f "$DST/current/sub/b.txt"
-code 'run delete=yes' 0 vs run web
-ok 'delete=yes : b.txt retiré' test ! -e "$DST/current/sub/b.txt"
-ok 'b.txt sauvegardé dans history' test -n "$(find "$DST/history" -name b.txt)"
+code 'run incrémental 3' 0 vs run web
+I3=$(last_inc "$DST")
+ok 'inchangé en lien dur (pas de place en plus)' test "$(stat -c %i "$DST/incremental/$I2/a.txt")" = "$(stat -c %i "$DST/incremental/$I3/a.txt")"
+ok 'aucun .partial restant' test -z "$(find "$DST/incremental" -name '*.partial')"
+
+# ancienne organisation (current/) : reprise comme base, liens durs vers elle
+reset
+mkdir -p "$DST/current/sub"
+cp "$SRC/a.txt" "$DST/current/a.txt"
+touch -r "$SRC/a.txt" "$DST/current/a.txt"
+conf incremental
+code 'migration depuis current/' 0 vs run web
+ok 'migration : lien dur vers current' test "$(stat -c %i "$DST/current/a.txt")" = "$(stat -c %i "$DST/incremental/$(last_inc "$DST")/a.txt")"
+ok 'migration : current listé pour la restauration' sh -c '"$@" restore list web | grep -q current' _ "$SHELL_UNDER_TEST" "$SCRIPT"
 
 # --- full ---
 reset
@@ -130,7 +146,7 @@ ok 'pas d archive en clair' test -z "$(find "$DST/archives" -name '*.tar.gz')"
 reset
 conf 'incremental,archive'
 code 'run incrémental+archive' 0 vs run web
-ok 'combiné : current' test -f "$DST/current/a.txt"
+ok 'combiné : incrémental' test -f "$DST/incremental/$(last_inc "$DST")/a.txt"
 ok 'combiné : archive' test -n "$(find "$DST/archives" -name 'web-*.tar.gz')"
 
 # --- rétention ---
@@ -138,7 +154,7 @@ reset
 conf incremental 'retention_days=7'
 code 'run avant rétention' 0 vs run web
 mkdir -p "$DST/history/20200101-000000" "$DST/full/20200101-000000" "$DST/full/20200102-000000" \
-	"$DST/full/20200103-000000.partial" "$DST/archives"
+	"$DST/full/20200103-000000.partial" "$DST/archives" "$DST/incremental/20200101-000000" "$DST/incremental/20200103-000000.partial"
 for f in web-20200101-000000.tar.gz web-20200101-000000.tar.gz.sha256 web-20200105-000000.tar.gz \
 	web2-20200101-000000.tar.gz notes.txt; do
 	: >"$DST/archives/$f"
@@ -158,7 +174,9 @@ ok 'archive la plus récente gardée' test -e "$DST/archives/web-20200105-000000
 ok 'archive d un autre job intacte' test -e "$DST/archives/web2-20200101-000000.tar.gz"
 ok 'fichier étranger intact' test -e "$DST/archives/notes.txt"
 ok 'fichier hors périmètre intact' test -e "$DST/foreign.txt"
-ok 'current intact' test -f "$DST/current/a.txt"
+ok 'incrémental du jour intact' test -f "$DST/incremental/$(last_inc "$DST")/a.txt"
+ok 'vieux incrémental supprimé' test ! -e "$DST/incremental/20200101-000000"
+ok '.partial incrémental orphelin supprimé' test ! -e "$DST/incremental/20200103-000000.partial"
 
 # --- erreurs ---
 reset
@@ -179,7 +197,7 @@ reset; conf incremental delete=yes
 code 'run avant source vide' 0 vs run web
 rm -rf "$SRC"; mkdir -p "$SRC"
 code 'source vide (disque non monté) -> 8' 8 vs run web
-ok 'source vide : sauvegarde conservée' test -f "$DST/current/a.txt"
+ok 'source vide : sauvegarde conservée' test -f "$DST/incremental/$(last_inc "$DST")/a.txt"
 reset; conf incremental "on_failure=echo alerte >$TMP/alerte"
 printf '\n[casse]\nsource=relatif\nprotocol=ssh\nhost=h\nuser=u\ndestination=x\n' >>"$VAULTSYNC_CONFIG"
 code 'job voisin invalide : le job tourne quand même' 0 vs run web

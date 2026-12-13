@@ -70,15 +70,35 @@ free_kb_rsync() {
 	remote_sh "d=$QD; while [ ! -e \"\$d\" ]; do d=\$(dirname -- \"\$d\"); done; df -Pk -- \"\$d\" | awk 'NR == 2 { print \$4 }'"
 }
 
+# Incrémental : un dossier par exécution, incremental/STAMP/. La première fois
+# tout est copié ; ensuite seuls les fichiers nouveaux ou modifiés sont envoyés,
+# les autres sont des liens durs vers le dossier précédent (aucune place en
+# plus). Chaque dossier est donc complet et se restaure seul.
 mode_incremental_rsync() {
-	if [ "$DRY_RUN" -eq 0 ]; then
-		remote_sh "mkdir -p -- $QD/current" || { remote_fail $? "création de $DEST_PATH/current impossible"; return; }
+	_prev='' _ld=''
+	_prev=$(remote_sh "ls -1 -- $QD/incremental 2>/dev/null; exit 0" | grep -x -- "$D8-$D6" | sort | tail -n 1)
+	if [ -n "$_prev" ]; then
+		_ld=../$_prev
+	elif remote_sh "test -d $QD/current"; then
+		# ancienne organisation (current/) : on s'en sert comme base
+		_prev=current _ld=../../current
 	fi
-	set -- -a -s --stats -i --exclude-from="$WORK_DIR/excludes" \
-		--backup "--backup-dir=../history/$RUN_STAMP"
-	is_true "$J_delete" && set -- "$@" --delete
-	[ "$DRY_RUN" -eq 1 ] && set -- "$@" -n
-	rsync_run "$@" "$(src_arg)" "$RDEST/current/"
+	set -- -a -s --stats -i --exclude-from="$WORK_DIR/excludes"
+	[ -n "$_ld" ] && set -- "$@" "--link-dest=$_ld"
+	if [ "$DRY_RUN" -eq 1 ]; then
+		set -- "$@" -n
+		rsync_run "$@" "$(src_arg)" "$RDEST/incremental/$RUN_STAMP/"
+		return
+	fi
+	remote_sh "mkdir -p -- $QD/incremental" || { remote_fail $? "création de $DEST_PATH/incremental impossible"; return; }
+	rsync_run "$@" "$(src_arg)" "$RDEST/incremental/$RUN_STAMP.partial/" || return
+	remote_sh "mv -- $QD/incremental/$RUN_STAMP.partial $QD/incremental/$RUN_STAMP" ||
+		{ remote_fail $? "finalisation de la sauvegarde incrémentale impossible"; return; }
+	if [ -n "$_prev" ]; then
+		step "incrémental : $DEST_PATH/incremental/$RUN_STAMP (nouveaux et modifiés copiés, le reste en liens durs vers $_prev)"
+	else
+		step "incrémental : $DEST_PATH/incremental/$RUN_STAMP (première sauvegarde : copie complète)"
+	fi
 }
 
 mode_full_rsync() {
@@ -131,7 +151,7 @@ journal_upload_rsync() { # fichiers -> DEST/journaux/
 
 list_rsync() {
 	remote_sh "cd -- $QD 2>/dev/null || exit 0
-for d in history full archives journaux; do [ -d \"\$d\" ] && ls -1A -- \"\$d\" | sed \"s|^|\$d/|\"; done
+for d in incremental history full archives journaux; do [ -d \"\$d\" ] && ls -1A -- \"\$d\" | sed \"s|^|\$d/|\"; done
 exit 0"
 }
 

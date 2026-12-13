@@ -110,7 +110,7 @@ code 'deuxième passage : rien à faire' 0 vs reorganize
 ok 'tout est rangé' grep -q 'Tout est déjà rangé' "$TMP/out"
 
 code 'run après rangement' 0 vs run web
-ok 'run écrit au nouvel endroit' test -f "$R/fichiers/web/current/f"
+ok 'run écrit au nouvel endroit' sh -c 'ls "$1"/fichiers/web/incremental/*/f >/dev/null 2>&1' _ "$R"
 ok 'rien recréé à l ancien endroit' test ! -e "$R/web"
 
 # conflit : le nouveau dossier existe déjà
@@ -137,7 +137,7 @@ destinations=loc
 mode=incremental
 EOF
 code 'nouveau job' 0 vs run neuf
-ok 'nouveau job sous fichiers/' test -f "$R/fichiers/neuf/current/f"
+ok 'nouveau job sous fichiers/' sh -c 'ls "$1"/fichiers/neuf/incremental/*/f >/dev/null 2>&1' _ "$R"
 code 'job inconnu' 4 vs reorganize absent
 
 printf '%s : %d réussi(s), %d échec(s)\n' "$SHELL_UNDER_TEST (rangement)" "$PASS" "$FAIL"

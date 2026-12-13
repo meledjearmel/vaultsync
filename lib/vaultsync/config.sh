@@ -134,7 +134,7 @@ job_load() {
 	J_name=$1
 	J_enabled=yes; J_protocol=''; J_host=''; J_user=''; J_port=''
 	J_source=''; J_destination=''; J_mode=incremental; J_schedule=''
-	J_retention_days=0; J_delete=no; J_exclude=''; J_gpg=no; J_gpg_recipient=''
+	J_retention_days=0; J_full_every_days=7; J_delete=no; J_exclude=''; J_gpg=no; J_gpg_recipient=''
 	J_ssh_key=''; J_secrets_file=''; J_on_success=''; J_on_failure=''
 	J_retries=3; J_retry_delay=300; J_retry_backoff=no; J_job_timeout=0; J_min_free_mb=100
 	J_smb_share=""; J_smb_mount=""; J_tls_verify=yes; J_destinations=''
@@ -155,6 +155,7 @@ job_load() {
 		mode) J_mode=$_v ;;
 		schedule) J_schedule=$_v ;;
 		retention_days) J_retention_days=$_v ;;
+		full_every_days) J_full_every_days=$_v ;;
 		delete) J_delete=$_v ;;
 		exclude) J_exclude=$_v ;;
 		gpg) J_gpg=$_v ;;
@@ -214,6 +215,7 @@ job_validate() { # suppose job_load déjà fait
 		fi
 	fi
 	is_uint "$J_retention_days" || verr "retention_days doit être un entier"
+	is_uint "$J_full_every_days" || verr "full_every_days doit être un entier (jours, 0 = jamais de nouvelle base)"
 	is_bool "$J_delete" || verr "delete doit valoir yes ou no"
 	is_bool "$J_gpg" || verr "gpg doit valoir yes ou no"
 	if is_true "$J_gpg" && [ -z "$J_gpg_recipient" ]; then

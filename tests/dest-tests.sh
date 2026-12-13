@@ -29,6 +29,7 @@ FAKEKEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0
 PASS=0
 FAIL=0
 vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+cur() { printf "%s/incremental/%s" "$1" "$(ls -1 "$1/incremental" 2>/dev/null | grep -x "[0-9]\{8\}-[0-9]\{6\}" | tail -n 1)"; }
 ok() {
 	_d=$1; shift
 	if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'ÉCHEC : %s\n' "$_d"; fi
@@ -152,14 +153,14 @@ code 'dry-run à deux destinations' 0 vs dry-run web
 ok 'dry-run : rien de créé' test ! -e "$R/nas"
 : >"$FAKESSH_ARGS_LOG"
 code 'run à deux destinations' 0 vs run web
-ok 'nas : incrémental' test "$(cat "$R/nas/web/current/a.txt" 2>/dev/null)" = v1
-ok 'off : seulement une archive' sh -c 'ls "$1"/off/web/archives/web-*.tar.gz >/dev/null 2>&1 && [ ! -e "$1/off/web/current" ]' _ "$R"
+ok 'nas : incrémental' test "$(cat "$(cur "$R/nas/web")/a.txt" 2>/dev/null)" = v1
+ok 'off : seulement une archive' sh -c 'ls "$1"/off/web/archives/web-*.tar.gz >/dev/null 2>&1 && [ ! -e "$1/off/web/incremental" ]' _ "$R"
 ok 'clé d hôte épinglée transmise à ssh' grep -q 'StrictHostKeyChecking=yes .*UserKnownHostsFile=.*HostKeyAlias=vaultsync-nas' "$FAKESSH_ARGS_LOG"
 ok 'port de off transmis' grep -q -- '-p 2222' "$FAKESSH_ARGS_LOG"
 ok 'known_hosts épinglé' grep -qx "vaultsync-nas $FAKEKEY" "$VAULTSYNC_STATE_DIR/known_hosts/nas"
 code 'même NAS, autre dossier (bdd)' 0 vs run bdd
 ok 'bdd : copie complète dans son dossier' sh -c 'ls -d "$1"/nas/bdd/full/2* >/dev/null 2>&1' _ "$R"
-ok 'bdd : web intact' test -f "$R/nas/web/current/a.txt"
+ok 'bdd : web intact' test -f "$(cur "$R/nas/web")/a.txt"
 code 'status' 0 vs status web
 ok 'status : nas success' sh -c 'grep "nas " "$1" | grep -q "dernier : success"' _ "$TMP/out"
 ok 'status : off mode archive' sh -c 'grep "off " "$1" | grep -q archive' _ "$TMP/out"
@@ -173,7 +174,7 @@ echo v2 >"$SRC/a.txt"
 rm -f "$TMP/hook"
 code 'une destination en échec -> 9' 9 vs run web
 chmod 700 "$R/off/web/archives"
-ok 'nas mis à jour malgré tout' test "$(cat "$R/nas/web/current/a.txt")" = v2
+ok 'nas mis à jour malgré tout' test "$(cat "$(cur "$R/nas/web")/a.txt")" = v2
 ok 'hook on_failure appelé' test -f "$TMP/hook"
 vs status web >"$TMP/out" 2>&1
 ok 'status : nas success' sh -c 'grep "nas " "$1" | grep -q "dernier : success"' _ "$TMP/out"
@@ -198,7 +199,7 @@ retries=0
 EOF
 } | write_conf
 code 'ftp : secrets/NOM implicite' 0 vs run docs
-ok 'ftp : copié' test -f "$HOME/rt-dest/docs/current/a.txt"
+ok 'ftp : copié' test -f "$(cur "$HOME/rt-dest/docs")/a.txt"
 code 'show : secret masqué' 0 vs dest show ftpnas
 ok 'show : chemin du secret' has "secrets : $TMP/cfg/secrets/ftpnas (contenu masqué)"
 ok 'show : mot de passe absent' sh -c '! grep -q testpass "$1"' _ "$TMP/out"
@@ -235,7 +236,7 @@ EOF
 }
 sftp_conf "$REAL"
 code 'sftp : bonne clé d hôte' 0 vs run sauve
-ok 'sftp : copié' test -f "$HOME/rt-dest/sauve/current/a.txt"
+ok 'sftp : copié' test -f "$(cur "$HOME/rt-dest/sauve")/a.txt"
 sftp_conf "$WRONG"
 code 'sftp : clé d hôte différente -> 10' 10 vs run sauve
 ok 'sftp : pas de réessai' sh -c '! grep -rq "tentative 2/" "$1"' _ "$VAULTSYNC_LOG_DIR/jobs/sauve"
@@ -272,7 +273,7 @@ ok 'destinations enregistrées' grep -qx 'destinations=nas2:rt-dest/nouveau' "$C
 ok 'aucune clé de connexion dans le job' sh -c '! sed -n "/^\[nouveau\]/,/^\[dest/p" "$1" | grep -qE "^(protocol|host|user)="' _ "$CONF"
 ok 'connexion de la destination testée' has '[destination nas2]'
 code 'run du job créé' 0 vs run nouveau
-ok 'copié' test -f "$HOME/rt-dest/nouveau/current/a.txt"
+ok 'copié' test -f "$(cur "$HOME/rt-dest/nouveau")/a.txt"
 code 'dest list' 0 vs dest list
 ok 'list : nas2 utilisée par nouveau' sh -c 'grep "^nas2 " "$1" | grep -q nouveau' _ "$TMP/out"
 code 'rm d une destination utilisée -> 3' 3 vs -y dest rm nas2

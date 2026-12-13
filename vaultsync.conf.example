@@ -26,6 +26,8 @@ mode=incremental@mon-sat,archive@sun
 # hourly [MM] | daily HH:MM | weekly JOUR HH:MM | monthly JJ HH:MM | cron * * * * *
 schedule=daily 02:30
 retention_days=14
+# SFTP/FTP/FTPS : nouvelle copie de base de l'incrémental tous les N jours
+full_every_days=7
 delete=no
 gpg=no
 retries=3

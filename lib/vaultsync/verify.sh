@@ -5,7 +5,7 @@
 # verify=JOUR HH:MM dans [global] (ex. sun 05:00) : une ligne cron marquée
 # « # vaultsync:verify » lance chaque semaine « verify --send ».
 # Pour chaque job et chaque destination, sur le point le plus récent :
-#   copie (current, full/...) : quelques fichiers inchangés depuis la sauvegarde
+#   copie (incremental/..., full/..., current) : quelques fichiers inchangés depuis la sauvegarde
 #     sont téléchargés et comparés octet par octet à l'original ;
 #   archive : téléchargée, somme sha256 contrôlée, déchiffrée si besoin,
 #     extraite, puis même comparaison ;
@@ -61,7 +61,10 @@ verify_target() { # epoch_debut
 	restore_open
 	printf '%s\n' "$J_exclude" | tr ',' '\n' | sed -e 's/^[ \t]*//' -e 's/[ \t]*$//' -e '/^$/d' >"$WORK_DIR/excludes"
 	restore_points >"$WORK_DIR/points"
-	if grep -qx current "$WORK_DIR/points"; then _vpt=current; else _vpt=$(head -n 1 "$WORK_DIR/points"); fi
+	# point le plus récent : dernier incrémental, sinon current (ancien), sinon le premier
+	_vpt=$(grep -m 1 "^incremental/" "$WORK_DIR/points")
+	[ -z "$_vpt" ] && grep -qx current "$WORK_DIR/points" && _vpt=current
+	[ -z "$_vpt" ] && _vpt=$(head -n 1 "$WORK_DIR/points")
 	if [ -z "$_vpt" ]; then
 		printf 'aucune sauvegarde trouvée sur la destination\n'
 		return 1
@@ -92,7 +95,7 @@ verify_target() { # epoch_debut
 		*)
 			_vt=$WORK_DIR/f$_vn
 			mkdir -p "$_vt"
-			if ! restore_get_file "$_vpt/$_vf" "$_vt" >>"$RUN_LOG" 2>&1; then
+			if ! restore_point_file "$_vpt" "$_vf" "$_vt" >>"$RUN_LOG" 2>&1; then
 				printf 'fichier %s introuvable dans la sauvegarde (%s)\n' "$_vf" "$_vpt"
 				return 1
 			fi

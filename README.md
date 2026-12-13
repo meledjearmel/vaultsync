@@ -224,7 +224,7 @@ Détail       : /var/log/vaultsync/jobs/site-web/20261211-020000-4242.log
 - `vaultsync history [job] [-n N]` liste les dernières exécutions, `vaultsync recap JOB [N]` affiche le dernier récapitulatif (ou le N-ième en remontant).
 - Sur la page web, l'onglet **Journal** montre l'historique de tous les jobs, la page d'un job ses exécutions récentes, et chaque exécution ouvre son récapitulatif au-dessus du journal détaillé. Un lancement depuis la page web porte le nom de la personne connectée (« page web (admin) »).
 - Les erreurs et avertissements apparaissent dans le récapitulatif au moment où ils se produisent. Les fichiers que rsync n'a pas pu lire (droits, erreur d'entrée/sortie du disque, fichier disparu) sont repris dans le bilan, avec la raison.
-- **Les journaux suivent la sauvegarde.** À la fin de chaque exécution, le récapitulatif et le journal détaillé sont copiés dans un dossier `journaux/` sur chaque destination traitée, à côté de `current/`, `full/` et `archives/` (par exemple `backups/site-web/journaux/20261211-020000-4242.recap.txt`). Si le serveur est perdu, le disque ou le NAS dit encore ce que contient chaque sauvegarde et comment elle s'est passée.
+- **Les journaux suivent la sauvegarde.** À la fin de chaque exécution, le récapitulatif et le journal détaillé sont copiés dans un dossier `journaux/` sur chaque destination traitée, à côté de `incremental/`, `full/` et `archives/` (par exemple `backups/site-web/journaux/20261211-020000-4242.recap.txt`). Si le serveur est perdu, le disque ou le NAS dit encore ce que contient chaque sauvegarde et comment elle s'est passée.
   - Tous les protocoles sont concernés : SSH, partage SMB monté ou non, FTP, FTPS, SFTP.
   - Ces journaux suivent `retention_days`, comme les sauvegardes qu'ils décrivent. Un fichier ajouté à la main dans `journaux/` n'est jamais supprimé.
   - Les simulations (dry-run) ne copient rien. `restore` ignore ce dossier.
@@ -275,10 +275,10 @@ Forme : `destination:dossier[:mode]`, séparées par des virgules.
 ```
 /sauvegardes/
 ├── fichiers/
-│   ├── site-web/      current/  history/  full/  archives/
+│   ├── site-web/      incremental/  full/  archives/
 │   └── documents/
 └── bases/
-    └── boutique/      current/  archives/ …
+    └── boutique/      incremental/  archives/ …
 ```
 
 Pour ranger les sauvegardes qui existent déjà (à faire une fois, après la mise à jour) :
@@ -326,7 +326,7 @@ schedule=daily 02:30
 retention_days=30
 ```
 
-Chaque nuit, seuls les fichiers modifiés partent dans `current/`. Le dimanche, une archive `tar.gz` complète est créée.
+Chaque nuit, un dossier `incremental/<date>/` reçoit les fichiers nouveaux ou modifiés (voir [Restaurer une sauvegarde](#restaurer-une-sauvegarde)). Le dimanche, une archive `tar.gz` complète est créée.
 
 **Composer ses propres combinaisons.** Chaque partie est `type@jours`, les parties sont séparées par `,` ; les jours sont `mon` à `sun` (ou `1` à `7`, lundi = 1), une plage `mon-fri`, une liste `mon+thu`. Un type sans jours tourne tous les jours. Plusieurs types le même jour sont faits l'un après l'autre.
 
@@ -524,7 +524,7 @@ Le reste ne change pas : modes, chiffrement gpg, rétention, plusieurs destinati
 
 ```sh
 vaultsync restore list bases                                        # sauvegardes disponibles
-vaultsync restore-db bases nas current boutique                     # -> boutique_restauree_20261209_1030
+vaultsync restore-db bases nas incremental/20261209-013000 boutique   # -> boutique_restauree_20261209_1030
 vaultsync restore-db bases nas archives/bases-20261208-013000.tar.gz boutique boutique_hier
 ```
 
@@ -546,7 +546,7 @@ createdb app && pg_restore -d app app.dump        # PostgreSQL (sous le compte p
 ```sh
 vaultsync restore list site-web                         # ce qui peut être restauré
 vaultsync restore site-web nas archives/site-web-20261129-023000.tar.gz /srv/restauration
-vaultsync restore site-web nas current                  # dossier choisi automatiquement
+vaultsync restore site-web nas incremental/20261202-023000   # dossier choisi automatiquement
 ```
 
 La restauration va **toujours dans un dossier neuf ou vide** : rien n'est écrasé, ni la source, ni un dossier existant. Sans dossier indiqué, c'est `restore/<job>-<date>` dans le dossier d'état (`/var/lib/vaultsync` pour root). L'archive est vérifiée (sha256), déchiffrée si besoin (la clé privée gpg doit être sur ce serveur), puis extraite. Le déroulement est dans le log `*.restore.log` du job. Compare ensuite, puis recopie toi-même ce dont tu as besoin. Pour un job sans destination nommée, la destination s'écrit `-`.
@@ -571,8 +571,8 @@ Les sauvegardes sont aussi des fichiers ordinaires, lisibles avec les outils sta
 
 ```
 destination/
-  current/                            copie incrémentale à jour
-  history/20261202-023000/            versions précédentes des fichiers modifiés ou supprimés lors de ce passage
+  incremental/20261201-023000/        1re sauvegarde incrémentale : tout
+  incremental/20261202-023000/        un dossier par passage (voir ci-dessous)
   full/20261201-023000/               copies complètes (les fichiers identiques sont des liens durs : peu d'espace)
   archives/site-web-20261129-023000.tar.gz[.gpg]
   archives/site-web-20261129-023000.tar.gz[.gpg].sha256
@@ -580,13 +580,19 @@ destination/
 
 Les dates sont en UTC.
 
-**Récupérer l'état le plus récent** (SSH) :
+**Comment marche l'incrémental.** Chaque passage crée son propre dossier `incremental/<date>/`. La première fois, tout est copié. Ensuite, seuls les fichiers nouveaux ou modifiés sont envoyés :
+- **SSH, disque local, SMB monté (rsync)** : chaque dossier du jour est complet. Les fichiers inchangés sont des liens durs vers le dossier précédent et ne prennent pas de place en plus. Un fichier supprimé de la source n'apparaît plus dans les dossiers suivants, mais reste dans les précédents. Chaque dossier se restaure seul.
+- **SFTP, FTP, FTPS** : les liens durs n'existent pas. Le dossier du jour ne contient donc que les fichiers nouveaux ou modifiés. Le premier dossier d'une chaîne, la base, contient tout et est marqué par un fichier `<date>.base`. Les fichiers supprimés de la source ce jour-là sont listés dans `<date>.deleted`. Pour restaurer un jour, `vaultsync restore` repart de la base et applique chaque jour jusqu'à la date choisie. Une nouvelle base complète est faite tous les `full_every_days` jours (7 par défaut), pour que la rétention puisse supprimer les anciennes chaînes.
+
+Les anciennes installations avaient un dossier unique `current/` et un `history/` : ils restent lisibles et restaurables. Avec rsync, le premier dossier `incremental/` s'appuie sur `current/` (liens durs). Une fois que la rétention a suffisamment de dossiers `incremental/`, tu peux supprimer `current/` et `history/` à la main.
+
+**Récupérer l'état d'un jour donné** (SSH) :
 
 ```sh
-rsync -a backup@backup.lan:/srv/backups/site-web/current/ /var/www.restaure/
+rsync -a backup@backup.lan:/srv/backups/site-web/incremental/20261202-023000/ /var/www.restaure/
 ```
 
-**Récupérer un fichier dans son ancienne version** : regarde dans `history/<date>/`, qui garde la version remplacée lors de chaque passage.
+**Récupérer un fichier dans son ancienne version** : prends-le dans le dossier `incremental/<date>/` du jour voulu.
 
 **Depuis une archive** :
 
@@ -638,7 +644,8 @@ Format INI : une section `[global]` et une section par job. Le fichier est **lu,
 | `mode` | `incremental` | `incremental`, `archive`, `full`, ou selon le jour : `incremental@mon-sat,archive@sun`, `full@1` |
 | `schedule` | aucune | `hourly [MM]`, `daily HH:MM`, `weekly JOUR HH:MM`, `monthly JJ HH:MM` (1 à 28), `cron m h j M js` |
 | `retention_days` | `0` | supprime les copies plus anciennes (0 = jamais) |
-| `delete` | `no` | incrémental : supprime aussi de `current/` les fichiers supprimés de la source (ils restent dans `history/`) |
+| `full_every_days` | `7` | SFTP, FTP, FTPS : nouvelle copie de base de l'incrémental tous les N jours (0 = jamais) ; sans effet avec rsync |
+| `delete` | `no` | ancienne organisation seulement ; l'incrémental n'en a plus besoin : un fichier supprimé de la source n'est plus dans le dossier du jour suivant |
 | `exclude` | — | motifs séparés par des virgules |
 | `gpg`, `gpg_recipient` | `no` | chiffrement des archives |
 | `ssh_key` | — | clé privée SSH à utiliser |

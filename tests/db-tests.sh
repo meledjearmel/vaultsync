@@ -20,6 +20,7 @@ chmod 700 "$TMP/conf"
 PASS=0
 FAIL=0
 vs() { "$SHELL_UNDER_TEST" "$SCRIPT" "$@"; }
+cur() { printf "%s/incremental/%s" "$1" "$(ls -1 "$1/incremental" 2>/dev/null | grep -x "[0-9]\{8\}-[0-9]\{6\}" | tail -n 1)"; }
 
 check() { # description code_attendu commande...
 	_desc=$1; _want=$2; shift 2
@@ -90,17 +91,17 @@ mysql_conf all
 check 'mysql : toutes les bases' 0 vs run shop
 lastlog shop >"$TMP/out"
 contains 'bases exportées' 'base(s) exportée(s)'
-ok 'shop.sql.gz envoyé' test -s "$TMP/remote/my/current/shop.sql.gz"
-ok 'blog.sql.gz envoyé' test -s "$TMP/remote/my/current/blog.sql.gz"
+ok 'shop.sql.gz envoyé' test -s "$(cur "$TMP/remote/my")/shop.sql.gz"
+ok 'blog.sql.gz envoyé' test -s "$(cur "$TMP/remote/my")/blog.sql.gz"
 ok 'information_schema exclue' test ! -e "$TMP/my/information_schema.sql.gz"
 ok 'dossier des exports en 700' sh -c 'ls -ld "$1" | grep -q "^drwx------"' _ "$TMP/my"
-ok 'export contenant la création de la base' sh -c 'gzip -dc "$1" | grep -q "CREATE DATABASE.*shop"' _ "$TMP/remote/my/current/shop.sql.gz"
+ok 'export contenant la création de la base' sh -c 'gzip -dc "$1" | grep -q "CREATE DATABASE.*shop"' _ "$(cur "$TMP/remote/my")/shop.sql.gz"
 ok 'pas de fichier temporaire laissé' sh -c '! ls -A "$1" | grep -q "part$"' _ "$TMP/my"
 ok 'mot de passe absent du log' sh -c '! grep -rq testpass "$1"' _ "$TMP/log"
 
 # restauration réelle : la base supprimée revient depuis la copie
 my -e 'DROP DATABASE shop'
-gzip -dc "$TMP/remote/my/current/shop.sql.gz" | my
+gzip -dc "$(cur "$TMP/remote/my")/shop.sql.gz" | my
 ok 'base restaurée depuis la sauvegarde' test "$(my -e 'SELECT label FROM shop.items WHERE id=42')" = velo
 
 # --- échecs : rien n'est envoyé, l'export précédent reste ---
@@ -134,18 +135,19 @@ contains 'export relu' 'shop : OK - 1 fichier(s) relu(s)'
 # --- restauration d'une base dans une base neuve ---
 my -e 'DROP DATABASE IF EXISTS shop_r'
 my -e "UPDATE shop.items SET label='modifie' WHERE id=42"
-check 'restore-db mysql' 0 vs restore-db shop - current shop shop_r
+PT=incremental/$(basename "$(cur "$TMP/remote/my")")
+check 'restore-db mysql' 0 vs restore-db shop - "$PT" shop shop_r
 contains 'nom de la base restaurée' 'base shop restaurée dans shop_r'
 ok 'données restaurées' test "$(my -e 'SELECT label FROM shop_r.items WHERE id=42')" = velo
 ok 'base en service intacte' test "$(my -e 'SELECT label FROM shop.items WHERE id=42')" = modifie
 my -e "UPDATE shop.items SET label='velo' WHERE id=42"
-check 'base cible existante refusée' 8 vs restore-db shop - current shop shop_r
+check 'base cible existante refusée' 8 vs restore-db shop - "$PT" shop shop_r
 contains 'existe déjà' 'existe déjà'
-check 'même nom que l origine refusé' 2 vs restore-db shop - current shop shop
-check 'nom de base invalide refusé' 2 vs restore-db shop - current 'shop;x' y
-check 'base absente de la sauvegarde' 8 vs restore-db shop - current inconnue inconnue_r
+check 'même nom que l origine refusé' 2 vs restore-db shop - "$PT" shop shop
+check 'nom de base invalide refusé' 2 vs restore-db shop - "$PT" 'shop;x' y
+check 'base absente de la sauvegarde' 8 vs restore-db shop - "$PT" inconnue inconnue_r
 ok 'aucune base créée pour rien' test -z "$(my -e "SHOW DATABASES LIKE 'inconnue_r'")"
-check 'nom par défaut daté' 0 vs restore-db shop - current shop
+check 'nom par défaut daté' 0 vs restore-db shop - "$PT" shop
 ok 'base datée créée' sh -c 'mysql --defaults-extra-file="$1" -N -B -e "SHOW DATABASES" | grep -q "^shop_restauree_[0-9]\{8\}_[0-9]\{4\}$"' _ "$TMP/my.cnf"
 for _d in $(my -e 'SHOW DATABASES' | grep '^shop_r'); do my -e "DROP DATABASE $_d"; done
 
@@ -199,7 +201,7 @@ printf 'db_names=shop,blog\ndb_password=\n' >"$TMP/in"
 check 'modification sans mot de passe : conservé' 0 vs job put w <"$TMP/in"
 ok 'secret toujours référencé' grep -q "^db_secrets_file=$_sf" "$VAULTSYNC_CONFIG"
 check 'job w lancé' 0 vs run w
-ok 'deux bases envoyées' test -s "$TMP/remote/w/current/blog.sql.gz"
+ok 'deux bases envoyées' test -s "$(cur "$TMP/remote/w")/blog.sql.gz"
 
 # --- test de connexion et liste des bases (page web) ---
 printf 'db_type=mysql\ndb_user=tester\ndb_password=testpass\n' >"$TMP/in"
