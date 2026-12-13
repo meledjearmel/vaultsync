@@ -170,6 +170,34 @@ contains 'recap affiché' 'RÉCAPITULATIF'
 check 'recap job inconnu' 4 vs recap nope
 check 'dry-run' 0 env VAULTSYNC_TRIGGER='page web (admin)' "$SHELL_UNDER_TEST" "$SCRIPT" dry-run web
 assert 'dry-run dans l historique' grep -q '	web	dry-run	0	.*page web (admin)' "$VAULTSYNC_LOG_DIR/history.tsv"
+
+# --- les journaux suivent la sauvegarde sur la destination ---
+JD=$TMP/remote/web/journaux
+assert 'journaux/ créé sur la destination' test -d "$JD"
+assert 'récap copié sur la destination' sh -c 'grep -l "FIN : RÉUSSI" "$1"/*.recap.txt | grep -q .' _ "$JD"
+assert 'journal détaillé copié' sh -c 'ls "$1"/*[0-9].log | grep -q .' _ "$JD"
+assert 'récap local : copie notée' grep -q 'journaux copiés dans journaux/ sur : web' "$RECAP"
+assert 'dry-run : rien copié' sh -c '! ls "$1" | grep -q dry-run' _ "$JD"
+assert 'restore list : journaux/ ignoré' sh -c '! "$1" "$2" restore list web 2>/dev/null | grep -q journaux' _ "$SHELL_UNDER_TEST" "$SCRIPT"
+# rétention : les journaux suivent retention_days, comme les sauvegardes
+write_conf <<EOF
+[jr]
+protocol=ssh
+host=h
+user=u
+source=$TMP/src
+destination=$TMP/remote/jr
+retention_days=7
+EOF
+mkdir -p "$TMP/remote/jr/journaux"
+: >"$TMP/remote/jr/journaux/20200101-000000-1.log"
+: >"$TMP/remote/jr/journaux/20200101-000000-1.recap.txt"
+: >"$TMP/remote/jr/journaux/notes.txt"
+check 'run avec rétention' 0 vs run jr
+assert 'rétention : vieux journaux supprimés' test ! -e "$TMP/remote/jr/journaux/20200101-000000-1.log" -a ! -e "$TMP/remote/jr/journaux/20200101-000000-1.recap.txt"
+assert 'rétention : fichier étranger conservé' test -e "$TMP/remote/jr/journaux/notes.txt"
+assert 'rétention : journal du jour présent' sh -c 'ls "$1"/*.recap.txt | grep -q .' _ "$TMP/remote/jr/journaux"
+valid_conf
 # fichiers que rsync n'a pas pu lire : listés dans le bilan avec la raison
 cat >"$TMP/rsync.err" <<'EOF'
 rsync: [sender] send_files failed to open "/src/BALANCE 2021.xlsx": Permission denied (13)

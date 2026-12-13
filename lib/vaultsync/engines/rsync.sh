@@ -124,9 +124,14 @@ archive_upload_rsync() {
 	archive_size_check
 }
 
+journal_upload_rsync() { # fichiers -> DEST/journaux/
+	remote_sh "mkdir -p -- $QD/journaux" || return
+	rsync_run -s "$@" "$RDEST/journaux/"
+}
+
 list_rsync() {
 	remote_sh "cd -- $QD 2>/dev/null || exit 0
-for d in history full archives; do [ -d \"\$d\" ] && ls -1A -- \"\$d\" | sed \"s|^|\$d/|\"; done
+for d in history full archives journaux; do [ -d \"\$d\" ] && ls -1A -- \"\$d\" | sed \"s|^|\$d/|\"; done
 exit 0"
 }
 

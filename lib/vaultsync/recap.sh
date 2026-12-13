@@ -14,6 +14,7 @@ RECAP_FILE=''
 RECAP_FAILS=''
 RECAP_OK=0
 RECAP_KO=0
+RECAP_TARGETS=''   # destinations traitées : « - » (job simple) ou « nom TAB dossier TAB mode »
 
 recap_ts() { date '+%d/%m/%Y %H:%M:%S'; }
 
@@ -105,7 +106,6 @@ recap_finish() { # statut code durée début_epoch
 	fi
 	if [ "$1" = success ]; then _rs=RÉUSSI; else _rs=ÉCHEC; fi
 	recap_line "FIN : $_rs - code $2 - durée totale $(dur_text "$3")"
-	printf '%s\n' '============================================================' >>"$RECAP_FILE"
 	# index : début, fin, job, statut, code, durée, déclencheur, fichiers non copiés, récap
 	_nfl=0
 	[ -s "$RECAP_FAILS" ] && _nfl=$(cut -f1 "$RECAP_FAILS" | sort -u | grep -c .)
@@ -114,7 +114,56 @@ recap_finish() { # statut code durée début_epoch
 		"$(date '+%Y-%m-%d %H:%M:%S')" "$CUR_JOB" "$_rst" "$2" "$3" "$(recap_trigger)" "$_nfl" "$RECAP_FILE" \
 		>>"$LOG_DIR/history.tsv" 2>/dev/null
 	rm -f "$RECAP_FAILS"
+	RECAP_FAILS=''
 	history_prune
+	[ "$DRY_RUN" -eq 1 ] && recap_close
+	return 0
+}
+
+recap_close() { [ -n "$RECAP_FILE" ] && printf '%s\n' '============================================================' >>"$RECAP_FILE"; }
+
+# Copie le récapitulatif et le journal détaillé dans DEST/journaux/ de chaque
+# destination traitée : la trace suit la sauvegarde (disque, NAS) et en suit
+# la rétention. Un échec de copie est signalé sans changer le statut du job.
+journal_ship() {
+	[ "$DRY_RUN" -eq 0 ] && [ -n "$RECAP_FILE" ] && [ -n "$RECAP_TARGETS" ] || { recap_close; return 0; }
+	# job_timeout dépassé : la destination bloque, on ne prolonge pas l'exécution
+	if [ "$TIMED_OUT" -eq 1 ]; then
+		recap_line "[ATTENTION] journaux non copiés sur la destination (job_timeout dépassé)"
+		recap_close
+		return 0
+	fi
+	_jrecap=$RECAP_FILE
+	RECAP_FILE='' # les étapes de la copie restent dans les journaux, pas dans le récap copié
+	_jok='' _jko=''
+	while IFS='	' read -r _jd _jp _jm <&4; do
+		[ -n "$_jd" ] || continue
+		if [ "$_jd" = - ]; then
+			job_load "$CUR_JOB"
+			_jn=${J_destination##*/}
+		else
+			target_apply "$CUR_JOB" "$_jd" "$_jp" "$_jm" || continue
+			_jn=$_jd
+		fi
+		backend_setup
+		if target_open && "check_$ENGINE" && "journal_upload_$ENGINE" "$RUN_LOG" "$_jrecap"; then
+			log INFO "journaux copiés : $DEST_PATH/journaux"
+			_jok="$_jok $_jn"
+		else
+			log WARN "journaux non copiés sur la destination $_jn"
+			_jko="$_jko $_jn"
+		fi
+		smb_unmount_all
+		[ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"
+		WORK_DIR=''
+	done 4<<EOF
+$RECAP_TARGETS
+EOF
+	RECAP_FILE=$_jrecap
+	[ -n "$_jok" ] && recap_line "journaux copiés dans journaux/ sur :$_jok"
+	[ -n "$_jko" ] && recap_line "[ATTENTION] journaux NON copiés sur :$_jko (voir le journal détaillé)"
+	recap_close
+	return 0
 }
 
 # Garde l'index à une taille raisonnable (les récaps suivent log_retention_days)

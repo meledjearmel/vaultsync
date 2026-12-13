@@ -99,8 +99,14 @@ archive_upload_smb() {
 	archive_size_check
 }
 
+journal_upload_smb() { # fichiers -> DEST/journaux/
+	_c=$(smb_mkdirs "$DEST_PATH/journaux")
+	for _f in "$@"; do _c="$_c put \"$_f\" \"$DEST_PATH/journaux/${_f##*/}\";"; done
+	smb_run "$_c"
+}
+
 list_smb() {
-	for _d in history full archives; do
+	for _d in history full archives journaux; do
 		smb_run "ls \"$DEST_PATH/$_d/*\"" >/dev/null 2>&1 || continue
 		awk -v d="$_d" '$1 != "." && $1 != ".." && NF >= 3 && $2 ~ /^[A-Z]+$/ { print d "/" $1 }' "$WORK_DIR/out"
 	done
@@ -111,7 +117,7 @@ rm_smb() {
 	_c=''
 	for _v in "$@"; do
 		case $_v in
-		archives/*) _c="$_c del \"$DEST_PATH/$_v\";" ;;
+		archives/* | journaux/*) _c="$_c del \"$DEST_PATH/$_v\";" ;;
 		*) _c="$_c deltree \"$DEST_PATH/$_v\";" ;;
 		esac
 	done

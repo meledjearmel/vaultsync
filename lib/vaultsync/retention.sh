@@ -11,7 +11,8 @@ retention_apply() {
 	_cut=$(epoch_to_stamp $(($(now_epoch) - J_retention_days * 86400)))
 	_list=$("list_$ENGINE") || { engine_fail $? "rétention : lecture de la destination impossible"; return; }
 	# Sélection stricte : seuls les noms créés par vaultsync ; on garde toujours
-	# la copie complète et l'archive les plus récentes.
+	# la copie complète et l'archive les plus récentes. Les journaux copiés
+	# (journaux/STAMP-PID.log, .recap.txt) suivent la même limite.
 	_victims=$(printf '%s\n' "$_list" | awk -v cut="$_cut" -v job="$J_name" -v cur="$RUN_STAMP" \
 		-v d8="$D8" -v d6="$D6" '
 	BEGIN { st = "^" d8 "-" d6 "$"; pa = "^" d8 "-" d6 "\\.partial$"
@@ -22,6 +23,7 @@ retention_apply() {
 		if (dir == "history" && n ~ st) { if (n < cut) print $0 }
 		else if (dir == "full" && n ~ st) { full[++nf] = n; if (n > nfull) nfull = n }
 		else if (dir == "full" && n ~ pa) { if (substr(n, 1, 15) != cur) print $0 }
+		else if (dir == "journaux" && substr(n, 1, 15) ~ st) { if (substr(n, 1, 15) < cut) print $0 }
 		else if (dir == "archives" && index(n, job "-") == 1) {
 			r = substr(n, length(job) + 2)
 			if (r ~ ar) { s = substr(r, 1, 15); arc[$0] = s; if (s > narc) narc = s }

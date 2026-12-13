@@ -128,10 +128,17 @@ archive_upload_lftp() {
 	archive_size_check
 }
 
+journal_upload_lftp() { # fichiers -> DEST/journaux/
+	{
+		printf 'mkdir -p -f %s\n' "$(lq "$DEST_PATH/journaux")"
+		for _f in "$@"; do printf 'put -O %s %s\n' "$(lq "$DEST_PATH/journaux")" "$(lq "$_f")"; done
+	} | lftp_run
+}
+
 list_lftp() {
 	{
 		printf 'set cmd:fail-exit no\n'
-		for _d in history full archives; do
+		for _d in history full archives journaux; do
 			printf 'echo @@%s\ncls -1 %s\n' "$_d" "$(lq "$DEST_PATH/$_d/")"
 		done
 	} | lftp_run

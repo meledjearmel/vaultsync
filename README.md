@@ -182,7 +182,7 @@ C'est tout. Pour être prévenu en cas d'échec, ajoute une alerte (voir [Recett
 
 ### Trace de chaque exécution
 
-Chaque lancement d'un job (cron, page web, ligne de commande, simulation) laisse trois traces dans le dossier des logs :
+Chaque lancement d'un job (cron, page web, ligne de commande, simulation) laisse trois traces dans le dossier des logs du serveur :
 
 | Fichier | Contenu |
 |---|---|
@@ -224,7 +224,12 @@ Détail       : /var/log/vaultsync/jobs/site-web/20261211-020000-4242.log
 - `vaultsync history [job] [-n N]` liste les dernières exécutions, `vaultsync recap JOB [N]` affiche le dernier récapitulatif (ou le N-ième en remontant).
 - Sur la page web, l'onglet **Journal** montre l'historique de tous les jobs, la page d'un job ses exécutions récentes, et chaque exécution ouvre son récapitulatif au-dessus du journal détaillé. Un lancement depuis la page web porte le nom de la personne connectée (« page web (admin) »).
 - Les erreurs et avertissements apparaissent dans le récapitulatif au moment où ils se produisent. Les fichiers que rsync n'a pas pu lire (droits, erreur d'entrée/sortie du disque, fichier disparu) sont repris dans le bilan, avec la raison.
-- Les récapitulatifs sont supprimés avec les journaux, après `log_retention_days` jours. `history.tsv` garde les 4 000 à 5 000 dernières exécutions.
+- **Les journaux suivent la sauvegarde.** À la fin de chaque exécution, le récapitulatif et le journal détaillé sont copiés dans un dossier `journaux/` sur chaque destination traitée, à côté de `current/`, `full/` et `archives/` (par exemple `backups/site-web/journaux/20261211-020000-4242.recap.txt`). Si le serveur est perdu, le disque ou le NAS dit encore ce que contient chaque sauvegarde et comment elle s'est passée.
+  - Tous les protocoles sont concernés : SSH, partage SMB monté ou non, FTP, FTPS, SFTP.
+  - Ces journaux suivent `retention_days`, comme les sauvegardes qu'ils décrivent. Un fichier ajouté à la main dans `journaux/` n'est jamais supprimé.
+  - Les simulations (dry-run) ne copient rien. `restore` ignore ce dossier.
+  - Si la copie échoue (destination injoignable), le récapitulatif local le signale (« journaux NON copiés sur : … ») sans changer le statut de la sauvegarde.
+- Sur le serveur, les récapitulatifs sont supprimés avec les journaux, après `log_retention_days` jours. `history.tsv` garde les 4 000 à 5 000 dernières exécutions.
 
 Le log d'un passage est indiqué par `status` (`last_log`). Le log général est `vaultsync.log` dans le dossier des logs.
 

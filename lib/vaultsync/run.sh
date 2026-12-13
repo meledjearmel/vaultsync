@@ -131,6 +131,20 @@ job_attempt() {
 	retention_apply
 }
 
+# Après backend_setup : dossier de travail, mot de passe, authentification smbclient
+target_open() {
+	WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync.XXXXXX") || { log ERROR "mktemp impossible"; return "$E_GENERIC"; }
+	if [ -n "$J_secrets_file" ]; then
+		SECRET_PASSWORD=$(secret_get password)
+		if [ -z "$SECRET_PASSWORD" ] && { [ "$ENGINE" = smb ] || smb_auto || [ "$J_protocol" = ftp ] || [ "$J_protocol" = ftps ]; }; then
+			log ERROR "aucun « password= » dans $J_secrets_file"
+			return "$E_PRECHECK"
+		fi
+	fi
+	[ "$ENGINE" = smb ] && smb_auth_write
+	return 0
+}
+
 job_execute() {
 	ATTEMPTS=0
 	_dow=$(date '+%u')
@@ -151,15 +165,7 @@ job_execute() {
 		fi
 	fi
 
-	WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vaultsync.XXXXXX") || { log ERROR "mktemp impossible"; return "$E_GENERIC"; }
-	if [ -n "$J_secrets_file" ]; then
-		SECRET_PASSWORD=$(secret_get password)
-		if [ -z "$SECRET_PASSWORD" ] && { [ "$ENGINE" = smb ] || smb_auto || [ "$J_protocol" = ftp ] || [ "$J_protocol" = ftps ]; }; then
-			log ERROR "aucun « password= » dans $J_secrets_file"
-			return "$E_PRECHECK"
-		fi
-	fi
-	[ "$ENGINE" = smb ] && smb_auth_write
+	target_open || return
 	printf '%s\n' "$J_exclude" | tr ',' '\n' | sed -e 's/^[ \t]*//' -e 's/[ \t]*$//' -e '/^$/d' >"$WORK_DIR/excludes"
 	RUN_STAMP=$(utc_stamp)
 
@@ -216,6 +222,7 @@ run_targets() {
 	if [ -z "$J_destinations" ]; then
 		_rtd=${D_name:-$J_protocol${J_host:+ $J_host}}
 		_rts0=$(now_epoch)
+		RECAP_TARGETS='-' 
 		step "[$_rtd] envoi vers $J_protocol${J_host:+ $J_host} dossier $J_destination"
 		job_execute
 		_rtrc=$?
@@ -234,6 +241,8 @@ run_targets() {
 		else
 			target_apply "$_rtjob" "$_rtd" "$_rtp" "$_rtm"
 			_rts0=$(now_epoch)
+			RECAP_TARGETS="$RECAP_TARGETS
+$_rtd	$_rtp	$_rtm"
 			log INFO "== destination $_rti/$_rtn : $_rtd ($J_protocol${J_host:+ $J_host}) dossier $_rtp mode $J_mode =="
 			recap_rule
 			recap_line "[$_rtd] destination $_rti/$_rtn : $J_protocol${J_host:+ $J_host} dossier $_rtp mode $J_mode"
@@ -479,6 +488,7 @@ run_job() {
 		has_python || web_static >/dev/null 2>&1
 	fi
 	recap_finish "$_st" "$_rc" "$(($(now_epoch) - _start))" "$_start"
+	journal_ship
 	exit "$_rc"
 }
 
